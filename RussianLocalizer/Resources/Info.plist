@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>RussianLocalizer</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.russianlocalizer.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>RussianLocalizer</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    </array>
+    
+    <!-- Privacy Permissions -->
+    <key>NSAccessibilityUsageDescription</key>
+    <string>RussianLocalizer нужен доступ к Universal Access для чтения текста в других приложениях и его перевода на русский язык. Все данные обрабатываются локально на устройстве.</string>
+    
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>RussianLocalizer использует запись экрана для OCR распознавания текста в играх, веб-вью и приложениях с нестандартным рендерингом. Никакие записи не сохраняются.</string>
+    
+    <!-- Background Modes -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>processing</string>
+    </array>
+    
+    <!-- Translation -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Не используется. Перевод полностью локальный.</string>
+    
+    <!-- App Groups for extensions (if needed) -->
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.com.russianlocalizer</string>
+    </array>
+</dict>
+</plist>

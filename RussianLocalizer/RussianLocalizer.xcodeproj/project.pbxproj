@@ -1,0 +1,430 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B8A9F1A02A1B2C3D4E5F6A7B /* RussianLocalizerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1A12A1B2C3D4E5F6A7B; };
+		B8A9F1A22A1B2C3D4E5F6A7C /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1A32A1B2C3D4E5F6A7D; };
+		B8A9F1A42A1B2C3D4E5F6A7E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1A52A1B2C3D4E5F6A7F; };
+		B8A9F1A62A1B2C3D4E5F6A80 /* MainViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1A72A1B2C3D4E5F6A81; };
+		B8A9F1A82A1B2C3D4E5F6A82 /* AccessibilityTextExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1A92A1B2C3D4E5F6A83; };
+		B8A9F1AA2A1B2C3D4E5F6A84 /* VisionOCRExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1AB2A1B2C3D4E5F6A85; };
+		B8A9F1AC2A1B2C3D4E5F6A86 /* OnDeviceTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1AD2A1B2C3D4E5F6A87; };
+		B8A9F1AE2A1B2C3D4E5F6A88 /* OverlayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1AF2A1B2C3D4E5F6A89; };
+		B8A9F1B02A1B2C3D4E5F6A8A /* ConfigurationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1B12A1B2C3D4E5F6A8B; };
+		B8A9F1B22A1B2C3D4E5F6A8C /* PermissionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1B32A1B2C3D4E5F6A8D; };
+		B8A9F1B42A1B2C3D4E5F6A8E /* LocalizerOrchestrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1B52A1B2C3D4E5F6A8F; };
+		B8A9F1B62A1B2C3D4E5F6A90 /* Dependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1B72A1B2C3D4E5F6A91; };
+		B8A9F1B82A1B2C3D4E5F6A92 /* TextElement.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1B92A1B2C3D4E5F6A93; };
+		B8A9F1BA2A1B2C3D4E5F6A94 /* Configuration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1BB2A1B2C3D4E5F6A95; };
+		B8A9F1BC2A1B2C3D4E5F6A96 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A9F1BD2A1B2C3D4E5F6A97; };
+		B8A9F1BE2A1B2C3D4E5F6A98 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = B8A9F1BF2A1B2C3D4E5F6A99; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B8A9F1A12A1B2C3D4E5F6A7B /* RussianLocalizerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RussianLocalizerApp.swift; sourceTree = "<group>"; };
+		B8A9F1A32A1B2C3D4E5F6A7D /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
+		B8A9F1A52A1B2C3D4E5F6A7F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		B8A9F1A72A1B2C3D4E5F6A81 /* MainViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewModel.swift; sourceTree = "<group>"; };
+		B8A9F1A92A1B2C3D4E5F6A83 /* AccessibilityTextExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityTextExtractor.swift; sourceTree = "<group>"; };
+		B8A9F1AB2A1B2C3D4E5F6A85 /* VisionOCRExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionOCRExtractor.swift; sourceTree = "<group>"; };
+		B8A9F1AD2A1B2C3D4E5F6A87 /* OnDeviceTranslator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceTranslator.swift; sourceTree = "<group>"; };
+		B8A9F1AF2A1B2C3D4E5F6A89 /* OverlayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayController.swift; sourceTree = "<group>"; };
+		B8A9F1B12A1B2C3D4E5F6A8B /* ConfigurationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigurationStore.swift; sourceTree = "<group>"; };
+		B8A9F1B32A1B2C3D4E5F6A8D /* PermissionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionManager.swift; sourceTree = "<group>"; };
+		B8A9F1B52A1B2C3D4E5F6A8F /* LocalizerOrchestrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizerOrchestrator.swift; sourceTree = "<group>"; };
+		B8A9F1B72A1B2C3D4E5F6A91 /* Dependencies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dependencies.swift; sourceTree = "<group>"; };
+		B8A9F1B92A1B2C3D4E5F6A93 /* TextElement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextElement.swift; sourceTree = "<group>"; };
+		B8A9F1BB2A1B2C3D4E5F6A95 /* Configuration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Configuration.swift; sourceTree = "<group>"; };
+		B8A9F1BD2A1B2C3D4E5F6A97 /* Services.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services.swift; sourceTree = "<group>"; };
+		B8A9F1BF2A1B2C3D4E5F6A99 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B8A9F1C02A1B2C3D4E5F6A9A /* RussianLocalizer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = RussianLocalizer.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B8A9F1C12A1B2C3D4E5F6A9B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B8A9F1C22A1B2C3D4E5F6A9C /* RussianLocalizer */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1C32A1B2C3D4E5F6A9D /* App */,
+				B8A9F1C62A1B2C3D4E5F6AA0 /* Core */,
+				B8A9F1CA2A1B2C3D4E5F6AA4 /* UI */,
+				B8A9F1CE2A1B2C3D4E5F6AA8 /* Resources */,
+			);
+			path = RussianLocalizer;
+			sourceTree = "<group>";
+		};
+		B8A9F1C32A1B2C3D4E5F6A9D /* App */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1A12A1B2C3D4E5F6A7B /* RussianLocalizerApp.swift */,
+				B8A9F1BF2A1B2C3D4E5F6A99 /* Info.plist */,
+				B8A9F1C02A1B2C3D4E5F6A9A /* RussianLocalizer.entitlements */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		B8A9F1C62A1B2C3D4E5F6AA0 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1C72A1B2C3D4E5F6AA1 /* Models */,
+				B8A9F1C92A1B2C3D4E5F6AA2 /* Protocols */,
+				B8A9F1CB2A1B2C3D4E5F6AA3 /* Services */,
+				B8A9F1CD2A1B2C3D4E5F6AA4 /* Extensions */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		B8A9F1C72A1B2C3D4E5F6AA1 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1B92A1B2C3D4E5F6A93 /* TextElement.swift */,
+				B8A9F1BB2A1B2C3D4E5F6A95 /* Configuration.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		B8A9F1C92A1B2C3D4E5F6AA2 /* Protocols */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1BD2A1B2C3D4E5F6A97 /* Services.swift */,
+			);
+			path = Protocols;
+			sourceTree = "<group>";
+		};
+		B8A9F1CB2A1B2C3D4E5F6AA3 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1A92A1B2C3D4E5F6A83 /* AccessibilityTextExtractor.swift */,
+				B8A9F1AB2A1B2C3D4E5F6A85 /* VisionOCRExtractor.swift */,
+				B8A9F1AD2A1B2C3D4E5F6A87 /* OnDeviceTranslator.swift */,
+				B8A9F1AF2A1B2C3D4E5F6A89 /* OverlayController.swift */,
+				B8A9F1B12A1B2C3D4E5F6A8B /* ConfigurationStore.swift */,
+				B8A9F1B32A1B2C3D4E5F6A8D /* PermissionManager.swift */,
+				B8A9F1B52A1B2C3D4E5F6A8F /* LocalizerOrchestrator.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		B8A9F1CD2A1B2C3D4E5F6AA4 /* Extensions */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1B72A1B2C3D4E5F6A91 /* Dependencies.swift */,
+			);
+			path = Extensions;
+			sourceTree = "<group>";
+		};
+		B8A9F1CA2A1B2C3D4E5F6AA4 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1CB2A1B2C3D4E5F6AA5 /* ViewModels */,
+				B8A9F1CD2A1B2C3D4E5F6AA6 /* Views */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		B8A9F1CB2A1B2C3D4E5F6AA5 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1A72A1B2C3D4E5F6A81 /* MainViewModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		B8A9F1CD2A1B2C3D4E5F6AA6 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1A32A1B2C3D4E5F6A7D /* MainView.swift */,
+				B8A9F1A52A1B2C3D4E5F6A7F /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		B8A9F1CE2A1B2C3D4E5F6AA8 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1BF2A1B2C3D4E5F6A99 /* Info.plist */,
+				B8A9F1C02A1B2C3D4E5F6A9A /* RussianLocalizer.entitlements */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		B8A9F1CF2A1B2C3D4E5F6AA9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B8A9F1D02A1B2C3D4E5F6AAA /* RussianLocalizer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B8A9F1D12A1B2C3D4E5F6AAB /* RussianLocalizer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B8A9F1D22A1B2C3D4E5F6AAC /* Build configuration list for PBXNativeTarget "RussianLocalizer" */;
+			buildPhases = (
+				B8A9F1D32A1B2C3D4E5F6AAD /* Sources */,
+				B8A9F1D42A1B2C3D4E5F6AAE /* Frameworks */,
+				B8A9F1D52A1B2C3D4E5F6AAF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RussianLocalizer;
+			productName = RussianLocalizer;
+			productReference = B8A9F1D02A1B2C3D4E5F6AAA /* RussianLocalizer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B8A9F1D62A1B2C3D4E5F6AAC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftMigration = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					B8A9F1D12A1B2C3D4E5F6AAB = {
+						CreatedOnToolsVersion = 16.0;
+						DevelopmentTeam = "";
+					};
+				};
+			};
+			buildConfigurationList = B8A9F1D72A1B2C3D4E5F6AAD /* Build configuration list for PBXProject "RussianLocalizer" */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				ru,
+			);
+			mainGroup = B8A9F1C22A1B2C3D4E5F6A9C /* RussianLocalizer */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B8A9F1D12A1B2C3D4E5F6AAB /* RussianLocalizer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B8A9F1D52A1B2C3D4E5F6AAF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B8A9F1BE2A1B2C3D4E5F6A98 /* Info.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B8A9F1D32A1B2C3D4E5F6AAD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B8A9F1A02A1B2C3D4E5F6A7B /* RussianLocalizerApp.swift in Sources */,
+				B8A9F1A22A1B2C3D4E5F6A7C /* MainView.swift in Sources */,
+				B8A9F1A42A1B2C3D4E5F6A7E /* SettingsView.swift in Sources */,
+				B8A9F1A62A1B2C3D4E5F6A80 /* MainViewModel.swift in Sources */,
+				B8A9F1A82A1B2C3D4E5F6A82 /* AccessibilityTextExtractor.swift in Sources */,
+				B8A9F1AA2A1B2C3D4E5F6A84 /* VisionOCRExtractor.swift in Sources */,
+				B8A9F1AC2A1B2C3D4E5F6A86 /* OnDeviceTranslator.swift in Sources */,
+				B8A9F1AE2A1B2C3D4E5F6A88 /* OverlayController.swift in Sources */,
+				B8A9F1B02A1B2C3D4E5F6A8A /* ConfigurationStore.swift in Sources */,
+				B8A9F1B22A1B2C3D4E5F6A8C /* PermissionManager.swift in Sources */,
+				B8A9F1B42A1B2C3D4E5F6A8E /* LocalizerOrchestrator.swift in Sources */,
+				B8A9F1B62A1B2C3D4E5F6A90 /* Dependencies.swift in Sources */,
+				B8A9F1B82A1B2C3D4E5F6A92 /* TextElement.swift in Sources */,
+				B8A9F1BA2A1B2C3D4E5F6A94 /* Configuration.swift in Sources */,
+				B8A9F1BC2A1B2C3D4E5F6A96 /* Services.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		B8A9F1D82A1B2C3D4E5F6AAE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN_UNUSED_FUNCTION = YES;
+				CLANG_WARN_UNUSED_VALUE = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTING_SEARCH_PATHS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu18;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				INFOPLIST_FILE = RussianLocalizer/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.russianlocalizer.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_ENTITLEMENTS = RussianLocalizer/Resources/RussianLocalizer.entitlements;
+			};
+			name = Debug;
+		};
+		B8A9F1D92A1B2C3D4E5F6AAF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN_UNUSED_FUNCTION = YES;
+				CLANG_WARN_UNUSED_VALUE = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu18;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = s;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				INFOPLIST_FILE = RussianLocalizer/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.russianlocalizer.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_ENTITLEMENTS = RussianLocalizer/Resources/RussianLocalizer.entitlements;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B8A9F1D22A1B2C3D4E5F6AAC /* Build configuration list for PBXNativeTarget "RussianLocalizer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B8A9F1D82A1B2C3D4E5F6AAE /* Debug */,
+				B8A9F1D92A1B2C3D4E5F6AAF /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		B8A9F1D72A1B2C3D4E5F6AAD /* Build configuration list for PBXProject "RussianLocalizer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B8A9F1D82A1B2C3D4E5F6AAE /* Debug */,
+				B8A9F1D92A1B2C3D4E5F6AAF /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = B8A9F1D62A1B2C3D4E5F6AAC /* Project object */;
+}
