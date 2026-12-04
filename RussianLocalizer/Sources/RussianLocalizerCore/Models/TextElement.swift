@@ -37,7 +37,10 @@ public struct AXUIElementWrapper: Hashable, Sendable {
     public let element: AXUIElement?
     public init(_ element: AXUIElement? = nil) { self.element = element }
     #else
-    public init(_ element: Any? = nil) {}
+    private let id: ObjectIdentifier?
+    public init() { self.id = nil }
+    public init(view: UIView) { self.id = ObjectIdentifier(view) }
+    public init(_ element: Any?) { self.id = element.map(ObjectIdentifier.init) }
     #endif
 
     public func hash(into hasher: inout Hasher) {
@@ -51,7 +54,7 @@ public struct AXUIElementWrapper: Hashable, Sendable {
             hasher.combine("nil")
         }
         #else
-        hasher.combine("ios-stub")
+        hasher.combine(id?.hashValue ?? 0)
         #endif
     }
 
@@ -60,7 +63,7 @@ public struct AXUIElementWrapper: Hashable, Sendable {
         guard let l = lhs.element, let r = rhs.element else { return lhs.element == nil && rhs.element == nil }
         return CFEqual(l, r)
         #else
-        return true
+        return lhs.id == rhs.id
         #endif
     }
 }

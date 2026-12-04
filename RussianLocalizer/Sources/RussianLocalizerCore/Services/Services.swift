@@ -102,15 +102,8 @@ public protocol LocalizerOrchestrator: Sendable {
 }
 
 /// State of the localizer
-public struct LocalizerState: Sendable, Equatable {
-    public var isScanning: Bool = false
-    public var currentSnapshot: ScreenTextSnapshot?
-    public var currentApp: String?
-    public var translatedCount: Int = 0
-    public var lastError: LocalizerError?
-
-    public init() {}
-}
+/// Defined in Models/Configuration.swift
+// public struct LocalizerState: Sendable, Equatable { ... }
 
 // MARK: - OverlayController Protocol
 

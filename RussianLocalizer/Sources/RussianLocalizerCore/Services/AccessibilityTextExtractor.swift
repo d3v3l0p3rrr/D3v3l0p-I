@@ -343,25 +343,6 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     }
 }
 
-// MARK: - AXUIElementWrapper (iOS stub with view reference)
-
-/// Lightweight wrapper for view reference
-public struct AXUIElementWrapper: Hashable, Sendable {
-    private let id: ObjectIdentifier?
-
-    public init() { self.id = nil }
-    public init(view: UIView) { self.id = ObjectIdentifier(view) }
-    public init(_ element: Any?) { self.id = element.map(ObjectIdentifier.init) }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(id?.hashValue ?? 0)
-    }
-
-    public static func == (lhs: AXUIElementWrapper, rhs: AXUIElementWrapper) -> Bool {
-        lhs.id == rhs.id
-    }
-}
-
 // MARK: - String Extension
 
 private extension String {
