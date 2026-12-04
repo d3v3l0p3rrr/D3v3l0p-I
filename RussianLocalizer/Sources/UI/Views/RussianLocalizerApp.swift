@@ -8,7 +8,7 @@ import RussianLocalizerCore
 public struct RussianLocalizerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
-    // SwiftData container for translation history
+    // SwiftData container for translation history (opt-in)
     private let modelContainer: ModelContainer = {
         let schema = Schema([TranslationRecord.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
@@ -20,7 +20,7 @@ public struct RussianLocalizerApp: App {
     }()
 
     public init() {
-        // Configure dependencies
+        // Configure dependencies - these will be used by AppDelegate
         prepareDependencies {
             $0.textExtractor = .liveValue
             $0.translator = .liveValue
@@ -40,53 +40,20 @@ public struct RussianLocalizerApp: App {
     }
 }
 
-/// App delegate for lifecycle management
+/// App delegate for lifecycle management - uses DI container services
 public class AppDelegate: NSObject, UIApplicationDelegate {
-    private var orchestrator: LocalizerOrchestratorImpl?
+    @Dependency(\.localizerOrchestrator) private var orchestrator: LocalizerOrchestrator
+    @Dependency(\.configurationStore) private var configStore: ConfigurationStore
 
     public func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Initialize core services
-        let configStore = ConfigurationStoreImpl()
-        let permissionManager = PermissionManagerImpl()
-        let accessibilityExtractor = AccessibilityTextExtractor(
-            configurationStore: configStore,
-            permissionManager: permissionManager
-        )
-        let visionExtractor = VisionOCRExtractor(
-            configurationStore: configStore,
-            permissionManager: permissionManager
-        )
-        let translator = OnDeviceTranslator()
-        let overlayController = OverlayControllerImpl()
-
-        orchestrator = LocalizerOrchestratorImpl(
-            configurationStore: configStore,
-            permissionManager: permissionManager,
-            accessibilityExtractor: accessibilityExtractor,
-            visionExtractor: visionExtractor,
-            translator: translator,
-            overlayController: overlayController
-        )
-
-        // Register live dependencies for SwiftUI views
-        DependencyValues._current = DependencyValues()
-        withDependencies {
-            $0.configurationStore = configStore
-            $0.permissionManager = permissionManager
-            $0.localizerOrchestrator = orchestrator!
-            $0.textExtractor = accessibilityExtractor
-            $0.translator = translator
-            $0.overlayController = overlayController
-        } operation: {}
-
         // Auto-start if enabled
         Task {
             let config = await configStore.configuration
             if config.isEnabled {
-                try? await orchestrator?.start()
+                try? await orchestrator.start()
             }
         }
 
@@ -95,15 +62,19 @@ public class AppDelegate: NSObject, UIApplicationDelegate {
 
     public func applicationWillTerminate(_ application: UIApplication) {
         Task {
-            await orchestrator?.stop()
+            await orchestrator.stop()
         }
     }
 
     public func applicationDidEnterBackground(_ application: UIApplication) {
-        // Optionally pause to save battery
+        Task {
+            await orchestrator.pause()
+        }
     }
 
     public func applicationWillEnterForeground(_ application: UIApplication) {
-        // Resume if needed
+        Task {
+            await orchestrator.resume()
+        }
     }
 }

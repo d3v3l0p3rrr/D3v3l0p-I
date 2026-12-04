@@ -33,6 +33,9 @@ public struct MainView: View {
                         statsView
                     }
                     
+                    // Translation progress
+                    progressView
+                    
                     Spacer()
                     
                     // Footer actions
@@ -176,6 +179,36 @@ public struct MainView: View {
             )
         }
         .padding(.vertical, 8)
+    }
+    
+    // Translation progress view
+    private var progressView: some View {
+        Group {
+            if viewModel.isDownloadingModel, let progress = viewModel.translationProgress {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Загрузка модели: \(viewModel.downloadingLanguage ?? "")")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(Int(progress.fraction * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    
+                    ProgressView(value: progress.fraction)
+                        .progressViewStyle(.linear)
+                        .tint(.blue)
+                    
+                    Text(progress.phase.rawValue.capitalized)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
     }
     
     private var footerView: some View {

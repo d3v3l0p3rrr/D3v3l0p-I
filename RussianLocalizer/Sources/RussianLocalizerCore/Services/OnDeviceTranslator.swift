@@ -47,7 +47,7 @@ public final class OnDeviceTranslator: Translator, @unchecked Sendable {
             // Store in cache
             await translationCache.set(cacheKey, translated)
 
-            logger.debug("Translated: \(trimmed.prefix(50))... → \(translated.prefix(50))...")
+            logger.trace("Translation completed: \(trimmed.count) chars → \(translated.count) chars, lang: \(targetLanguage)")
             return translated
         } catch {
             logger.error("Translation failed: \(error.localizedDescription)")
@@ -231,16 +231,31 @@ public struct CacheStatistics: Sendable {
 // MARK: - Actor: Session Pool
 
 private actor SessionPool {
-    private var sessions: [LanguagePair: TranslationSession] = [:]
+    private var sessions: [LanguagePair: SessionEntry] = [:]
     private var preparing: [LanguagePair: Task<TranslationSession, Error>] = [:]
+    private let maxSessions = 8
+    private let sessionTTL: TimeInterval = 600 // 10 minutes
+
+    private struct SessionEntry {
+        let session: TranslationSession
+        var lastUsed: Date
+    }
 
     func session(for pair: LanguagePair) async throws -> TranslationSession {
         // Fast path: existing session
-        if let existing = sessions[pair] { return existing }
+        if let entry = sessions[pair] {
+            sessions[pair] = SessionEntry(session: entry.session, lastUsed: Date())
+            return entry.session
+        }
 
         // Check if already preparing
         if let preparingTask = preparing[pair] {
             return try await preparingTask.value
+        }
+
+        // Evict oldest if at capacity
+        if sessions.count >= maxSessions {
+            evictOldest()
         }
 
         // Create new preparation task
@@ -258,8 +273,25 @@ private actor SessionPool {
         defer { preparing.removeValue(forKey: pair) }
 
         let session = try await task.value
-        sessions[pair] = session
+        sessions[pair] = SessionEntry(session: session, lastUsed: Date())
         return session
+    }
+
+    private func evictOldest() {
+        let now = Date()
+        // First try to evict expired sessions
+        let expiredKeys = sessions.compactMap { (pair, entry) in
+            now.timeIntervalSince(entry.lastUsed) > sessionTTL ? pair : nil
+        }
+        if !expiredKeys.isEmpty {
+            for key in expiredKeys { sessions.removeValue(forKey: key) }
+            return
+        }
+        
+        // Otherwise evict least recently used
+        if let oldestPair = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
+            sessions.removeValue(forKey: oldestPair)
+        }
     }
 
     func invalidate(_ pair: LanguagePair) {
@@ -273,39 +305,59 @@ private actor SessionPool {
     }
 }
 
-// MARK: - Actor: Translation Cache (LRU)
+// MARK: - Actor: Translation Cache (LRU with byte-size limit)
 
 private actor TranslationCache {
-    private var cache: [CacheKey: String] = [:]
+    private var cache: [CacheKey: CacheEntry] = [:]
     private var accessOrder: [CacheKey] = []
-    private let maxSize: Int
+    private let maxEntries: Int
+    private let maxBytes: Int
+    private var currentBytes = 0
     private var hits = 0
     private var misses = 0
 
-    init(maxSize: Int) { self.maxSize = maxSize }
+    private struct CacheEntry {
+        let value: String
+        let byteSize: Int
+    }
+
+    init(maxEntries: Int = 2000, maxBytes: Int = 2_000_000) { // 2MB default
+        self.maxEntries = maxEntries
+        self.maxBytes = maxBytes
+    }
 
     func get(_ key: CacheKey) -> String? {
-        if let value = cache[key] {
+        if let entry = cache[key] {
             hits += 1
             updateAccess(key)
-            return value
+            return entry.value
         }
         misses += 1
         return nil
     }
 
     func set(_ key: CacheKey, _ value: String) {
-        if cache.count >= maxSize, let oldest = accessOrder.first {
-            cache.removeValue(forKey: oldest)
-            accessOrder.removeFirst()
+        let byteSize = value.utf8.count
+        
+        // Evict by byte size
+        while currentBytes + byteSize > maxBytes && !accessOrder.isEmpty {
+            evictOldest()
         }
-        cache[key] = value
+        
+        // Evict by entry count
+        while cache.count >= maxEntries && !accessOrder.isEmpty {
+            evictOldest()
+        }
+        
+        cache[key] = CacheEntry(value: value, byteSize: byteSize)
+        currentBytes += byteSize
         accessOrder.append(key)
     }
 
     func clear() {
         cache.removeAll()
         accessOrder.removeAll()
+        currentBytes = 0
         hits = 0
         misses = 0
     }
@@ -314,7 +366,7 @@ private actor TranslationCache {
         let total = hits + misses
         return CacheStatistics(
             count: cache.count,
-            maxSize: maxSize,
+            maxSize: maxEntries,
             hitRate: total > 0 ? Double(hits) / Double(total) : 0
         )
     }
@@ -322,6 +374,14 @@ private actor TranslationCache {
     private func updateAccess(_ key: CacheKey) {
         accessOrder.removeAll { $0 == key }
         accessOrder.append(key)
+    }
+
+    private func evictOldest() {
+        guard let oldest = accessOrder.first else { return }
+        if let entry = cache.removeValue(forKey: oldest) {
+            currentBytes -= entry.byteSize
+        }
+        accessOrder.removeFirst()
     }
 }
 
@@ -352,6 +412,27 @@ private actor ProgressTracker {
     }
 }
 
+// MARK: - Actor: Concurrency Limiter
+
+private actor ConcurrencyLimiter {
+    private var active = 0
+    private let max: Int
+
+    init(max: Int) { self.max = max }
+
+    func tryAcquire() -> Bool {
+        if active < max {
+            active += 1
+            return true
+        }
+        return false
+    }
+
+    func release() {
+        active -= 1
+    }
+}
+
 // MARK: - Struct: Batch Processor
 
 private struct BatchProcessor: Sendable {
@@ -361,18 +442,22 @@ private struct BatchProcessor: Sendable {
         _ items: [(Int, Input)],
         _ transform: @Sendable (Int, Input) async throws -> (Int, Output)
     ) async throws -> [(Int, Output)] {
+        let limiter = ConcurrencyLimiter(max: maxConcurrency)
+        
         try await withThrowingTaskGroup(of: (Int, Output).self) { group in
             var index = 0
-            var active = 0
 
             func addNext() {
-                while index < items.count && active < maxConcurrency {
-                    let (idx, item) = items[index]
-                    index += 1
-                    active += 1
-                    group.addTask {
-                        defer { active -= 1 }
-                        return try await transform(idx, item)
+                while index < items.count {
+                    if await limiter.tryAcquire() {
+                        let (idx, item) = items[index]
+                        index += 1
+                        group.addTask {
+                            defer { await limiter.release() }
+                            return try await transform(idx, item)
+                        }
+                    } else {
+                        break
                     }
                 }
             }
@@ -387,18 +472,5 @@ private struct BatchProcessor: Sendable {
 
             return results.sorted { $0.0 < $1.0 }
         }
-    }
-}
-
-// MARK: - String Extension
-
-private extension String {
-    /// Fast stable hash for caching (djb2)
-    var stableHash: String {
-        var hash: UInt64 = 5381
-        for byte in utf8 {
-            hash = hash &* 33 &+ UInt64(byte)
-        }
-        return String(hash, radix: 16)
     }
 }

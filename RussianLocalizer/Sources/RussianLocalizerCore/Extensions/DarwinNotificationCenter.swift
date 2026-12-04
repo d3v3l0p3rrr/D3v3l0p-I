@@ -38,22 +38,23 @@ public struct DarwinNotificationCenter {
         name: NotificationName,
         queue: DispatchQueue = .global(qos: .utility),
         callback: @escaping @Sendable (NotificationName, [String: Any]?) -> Void
-    ) -> NSObjectProtocol {
-        let observer = UnsafeMutableRawPointer(Unmanaged.passRetained(Observer(callback: callback)).toOpaque())
+    ) -> ObserverToken {
+        let observer = Observer(callback: callback)
+        let observerRef = Unmanaged.passRetained(observer).toOpaque()
 
         CFNotificationCenterAddObserver(
             center,
-            observer,
-            { _, observer, name, _, userInfo in
-                guard let observer = observer,
+            observerRef,
+            { _, observerRef, name, _, userInfo in
+                guard let observerRef = observerRef,
                       let name = name?.rawValue as String?,
                       let notificationName = NotificationName(rawValue: name) else { return }
 
-                let observerObj = Unmanaged<Observer>.fromOpaque(observer).takeUnretainedValue()
+                let observer = Unmanaged<Observer>.fromOpaque(observerRef).takeUnretainedValue()
                 let info = userInfo as? [String: Any]
 
                 queue.async {
-                    observerObj.callback(notificationName, info)
+                    observer.callback(notificationName, info)
                 }
             },
             name.cfString,
@@ -61,17 +62,37 @@ public struct DarwinNotificationCenter {
             .deliverImmediately
         )
 
-        return observerObj
+        return ObserverToken(observer: observer)
     }
 
     /// Remove an observer
-    public static func removeObserver(_ observer: NSObjectProtocol) {
-        CFNotificationCenterRemoveObserver(center, observer, nil, nil)
+    public static func removeObserver(_ token: ObserverToken) {
+        CFNotificationCenterRemoveObserver(center, token.observerRef, nil, nil)
+        token.release()
     }
 
     /// Remove all observers for a name
     public static func removeAllObservers(name: NotificationName) {
         CFNotificationCenterRemoveEveryObserver(center, name.cfString)
+    }
+}
+
+/// Token representing an observer registration - automatically releases on deinit
+public final class ObserverToken: @unchecked Sendable {
+    let observerRef: UnsafeMutableRawPointer
+    private let observer: Observer
+
+    init(observer: Observer) {
+        self.observer = observer
+        self.observerRef = Unmanaged.passRetained(observer).toOpaque()
+    }
+
+    func release() {
+        Unmanaged<Observer>.fromOpaque(observerRef).release()
+    }
+
+    deinit {
+        release()
     }
 }
 
@@ -90,12 +111,12 @@ extension DarwinNotificationCenter {
     /// Creates an AsyncStream for a notification
     public static func stream(for name: NotificationName) -> AsyncStream<[String: Any]?> {
         AsyncStream { continuation in
-            let observer = observe(name: name) { _, userInfo in
+            let token = observe(name: name) { _, userInfo in
                 continuation.yield(userInfo)
             }
 
             continuation.onTermination = { _ in
-                removeObserver(observer)
+                removeObserver(token)
             }
         }
     }

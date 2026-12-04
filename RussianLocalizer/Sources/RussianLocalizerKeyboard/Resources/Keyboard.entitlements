@@ -8,14 +8,5 @@
     <array>
         <string>group.com.russianlocalizer</string>
     </array>
-    <key>com.apple.developer.ubiquity-container-identifiers</key>
-    <array>
-        <string>iCloud.com.russianlocalizer</string>
-    </array>
-    <!-- Network access for potential cloud fallback (requires user permission) -->
-    <key>com.apple.developer.networking.networkextension</key>
-    <true/>
-    <key>com.apple.developer.networking.multicast</key>
-    <true/>
 </dict>
 </plist>

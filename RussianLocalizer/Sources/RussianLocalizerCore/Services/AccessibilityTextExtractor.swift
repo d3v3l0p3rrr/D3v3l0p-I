@@ -27,7 +27,21 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     private var lastKeyboardChange: TimeInterval = 0
 
     // Text element cache to avoid duplicates
-    private var elementCache: [String: TextElement] = [:]
+    // Element cache with LRU eviction and TTL
+    private var elementCache: [String: CacheEntry] = [:]
+    private var cacheAccessOrder: [String] = []
+    private let maxCacheEntries = 500
+    private let cacheTTL: TimeInterval = 300 // 5 minutes
+    
+    private struct CacheEntry {
+        let element: TextElement
+        let timestamp: Date
+    }
+
+    // Adaptive scanning
+    private var consecutiveNoChanges = 0
+    private let maxConsecutiveNoChanges = 5
+    private var currentScanInterval: TimeInterval = 0.5
 
     public var isExtracting: Bool {
         get async { scanTask != nil }
@@ -96,13 +110,30 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
 
     private func monitoringLoop(configuration: LocalizerConfiguration) async {
         var currentConfig = configuration
+        currentScanInterval = currentConfig.performanceMode.scanInterval
 
         while !Task.isCancelled {
-            await performScan(configuration: currentConfig)
+            let hadChanges = await performScan(configuration: currentConfig)
 
-            let interval = currentConfig.performanceMode.scanInterval
+            // Adaptive scan interval logic
+            if currentConfig.performanceMode.isAdaptive {
+                if hadChanges {
+                    // Content changed - scan faster
+                    consecutiveNoChanges = 0
+                    currentScanInterval = max(currentConfig.performanceMode.scanInterval, 0.2)
+                } else {
+                    // No changes - gradually slow down
+                    consecutiveNoChanges += 1
+                    if consecutiveNoChanges >= maxConsecutiveNoChanges {
+                        currentScanInterval = min(currentScanInterval * 1.5, 5.0)
+                    }
+                }
+            } else {
+                currentScanInterval = currentConfig.performanceMode.scanInterval
+            }
+
             do {
-                try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                try await Task.sleep(nanoseconds: UInt64(currentScanInterval * 1_000_000_000))
             } catch {
                 break
             }
@@ -110,11 +141,13 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         }
     }
 
-    private func performScan(configuration: LocalizerConfiguration) async {
+    @discardableResult
+    private func performScan(configuration: LocalizerConfiguration) async -> Bool {
         var newElements: [TextElement] = []
 
-        // 1. Clipboard monitoring (with debounce)
-        if let clipboardText = await getClipboardText() {
+        // 1. Clipboard monitoring (with debounce) - opt-in only
+        if configuration.enableClipboardMonitoring,
+           let clipboardText = await getClipboardText() {
             let trimmed = clipboardText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && trimmed != lastClipboardContent {
                 lastClipboardContent = trimmed
@@ -138,7 +171,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         // 4. Share extension incoming (via Darwin notification)
         // Handled in observeDarwinNotifications()
 
-        guard !newElements.isEmpty else { return }
+        guard !newElements.isEmpty else { return false }
 
         // Deduplicate by text content
         let uniqueElements = deduplicate(newElements)
@@ -150,10 +183,12 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             sourceApp: Bundle.main.bundleIdentifier
         )
 
-        if hasSignificantChanges(snapshot, lastSnapshot) {
+        let hadChanges = hasSignificantChanges(snapshot, lastSnapshot)
+        if hadChanges {
             lastSnapshot = snapshot
             continuation.yield(snapshot)
         }
+        return hadChanges
     }
 
     // MARK: - Own App UI Scanning (Enhanced)
@@ -297,8 +332,14 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     private func makeElement(text: String, source: TextElement.Source) -> TextElement {
         let sourceKey = sourceDescription(source)
         let cacheKey = "\(sourceKey)-\(text.stableHash)"
-        if let cached = elementCache[cacheKey] {
-            return cached
+        
+        // Check cache with TTL
+        if let cached = elementCache[cacheKey],
+           Date().timeIntervalSince(cached.timestamp) < cacheTTL {
+            // Update access order
+            cacheAccessOrder.removeAll { $0 == cacheKey }
+            cacheAccessOrder.append(cacheKey)
+            return cached.element
         }
 
         let element = TextElement(
@@ -308,12 +349,34 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             source: source
         )
 
-        // Simple LRU cache
-        if elementCache.count > 500 {
-            elementCache.removeAll()
+        // Evict expired entries
+        evictExpiredEntries()
+        
+        // Evict LRU if at capacity
+        if elementCache.count >= maxCacheEntries {
+            evictLRU()
         }
-        elementCache[cacheKey] = element
+
+        elementCache[cacheKey] = CacheEntry(element: element, timestamp: Date())
+        cacheAccessOrder.append(cacheKey)
         return element
+    }
+    
+    private func evictExpiredEntries() {
+        let now = Date()
+        let expiredKeys = elementCache.compactMap { (key, entry) in
+            now.timeIntervalSince(entry.timestamp) > cacheTTL ? key : nil
+        }
+        for key in expiredKeys {
+            elementCache.removeValue(forKey: key)
+            cacheAccessOrder.removeAll { $0 == key }
+        }
+    }
+    
+    private func evictLRU() {
+        guard let oldestKey = cacheAccessOrder.first else { return }
+        elementCache.removeValue(forKey: oldestKey)
+        cacheAccessOrder.removeFirst()
     }
 
     private func sourceDescription(_ source: TextElement.Source) -> String {
@@ -340,17 +403,5 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         guard let old = old else { return true }
         if abs(new.elements.count - old.elements.count) > 3 { return true }
         return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
-    }
-}
-
-// MARK: - String Extension
-
-private extension String {
-    var stableHash: String {
-        var hash: UInt64 = 5381
-        for byte in utf8 {
-            hash = hash &* 33 &+ UInt64(byte)
-        }
-        return String(hash, radix: 16)
     }
 }

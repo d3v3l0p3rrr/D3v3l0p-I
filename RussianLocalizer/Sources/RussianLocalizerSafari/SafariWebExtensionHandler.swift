@@ -38,15 +38,27 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             if let text = message["text"] as? String,
                let targetLanguage = message["targetLanguage"] as? String {
                 do {
-                    let translator = OnDeviceTranslator()
-                    let translated = try await translator.translate(text, from: nil, to: targetLanguage)
-                    response["translations"] = [[
-                        "text": translated,
-                        "confidence": 1.0,
-                        "sourceLanguage": "auto",
+                    // Send to native messaging host for translation
+                    let response = await nativeMessaging.send([
+                        "action": "translate",
+                        "text": text,
                         "targetLanguage": targetLanguage
-                    ]]
-                    response["success"] = true
+                    ])
+                    if let response = response,
+                       let translations = response["translations"] as? [[String: Any]],
+                       let firstTranslation = translations.first,
+                       let translated = firstTranslation["text"] as? String {
+                        response["translations"] = [[
+                            "text": translated,
+                            "confidence": firstTranslation["confidence"] as? Double ?? 1.0,
+                            "sourceLanguage": firstTranslation["sourceLanguage"] as? String ?? "auto",
+                            "targetLanguage": targetLanguage
+                        ]]
+                        response["success"] = true
+                    } else {
+                        response["success"] = false
+                        response["error"] = "No translation received from native host"
+                    }
                 } catch {
                     logger.error("Translation failed: \(error.localizedDescription)")
                     response["success"] = false
@@ -61,17 +73,27 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             if let texts = message["texts"] as? [String],
                let targetLanguage = message["targetLanguage"] as? String {
                 do {
-                    let translator = OnDeviceTranslator()
-                    let translations = try await translator.translateBatch(texts, from: nil, to: targetLanguage)
-                    response["translations"] = zip(texts, translations).map { original, translated in
-                        [
-                            "text": translated,
-                            "confidence": 1.0,
-                            "sourceLanguage": "auto",
-                            "targetLanguage": targetLanguage
-                        ]
+                    // Send to native messaging host for batch translation
+                    let response = await nativeMessaging.send([
+                        "action": "translateBatch",
+                        "texts": texts,
+                        "targetLanguage": targetLanguage
+                    ])
+                    if let response = response,
+                       let translations = response["translations"] as? [[String: Any]] {
+                        response["translations"] = zip(texts, translations).map { original, translation in
+                            [
+                                "text": translation["text"] as? String ?? "",
+                                "confidence": translation["confidence"] as? Double ?? 1.0,
+                                "sourceLanguage": translation["sourceLanguage"] as? String ?? "auto",
+                                "targetLanguage": targetLanguage
+                            ]
+                        }
+                        response["success"] = true
+                    } else {
+                        response["success"] = false
+                        response["error"] = "No translations received from native host"
                     }
-                    response["success"] = true
                 } catch {
                     logger.error("Batch translation failed: \(error.localizedDescription)")
                     response["success"] = false
@@ -107,10 +129,16 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             }
 
         case "getLanguages":
-            let translator = OnDeviceTranslator()
-            let languages = await translator.availableLanguages()
-            response["languages"] = languages
-            response["success"] = true
+            // Request available languages from native messaging host
+            let response = await nativeMessaging.send(["action": "getLanguages"])
+            if let response = response,
+               let languages = response["languages"] as? [String] {
+                response["languages"] = languages
+                response["success"] = true
+            } else {
+                response["success"] = false
+                response["error"] = "No languages received from native host"
+            }
 
         default:
             response["success"] = false

@@ -136,8 +136,13 @@ public struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 40)
                     }
+                    
+                    Toggle("Мониторинг буфера обмена", isOn: binding(\.enableClipboardMonitoring))
+                        .font(.body.weight(.medium))
                 } header: {
                     Label("Тонкая настройка", systemImage: "slider.horizontal.3")
+                } footer: {
+                    Text("При включении приложение будет отслеживать буфер обмена для перевода скопированного текста. По умолчанию выключено для приватности.")
                 }
                 
                 // Permissions
@@ -169,6 +174,18 @@ public struct SettingsView: View {
                         Label("Сбросить настройки", systemImage: "arrow.counterclockwise")
                     }
                     
+                    Button {
+                        viewModel.exportConfig()
+                    } label: {
+                        Label("Экспортировать настройки", systemImage: "square.and.arrow.up")
+                    }
+                    
+                    Button {
+                        viewModel.showImportConfig = true
+                    } label: {
+                        Label("Импортировать настройки", systemImage: "square.and.arrow.down")
+                    }
+                    
                     NavigationLink {
                         TranslationHistoryView()
                     } label: {
@@ -192,6 +209,21 @@ public struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { dismiss() }
                         .fontWeight(.semibold)
+                }
+            }
+            .fileImporter(
+                isPresented: $viewModel.showImportConfig,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first {
+                        viewModel.importConfig(from: url)
+                    }
+                case .failure(let error):
+                    // Handle error
+                    print("Import failed: \(error)")
                 }
             }
         }

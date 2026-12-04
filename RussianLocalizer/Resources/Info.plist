@@ -47,6 +47,13 @@
     <key>NSLocalNetworkUsageDescription</key>
     <string>Не используется. Перевод полностью локальный.</string>
     
+    <!-- App Transport Security -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <false/>
+    </dict>
+    
     <!-- App Groups for extensions (if needed) -->
     <key>com.apple.security.application-groups</key>
     <array>

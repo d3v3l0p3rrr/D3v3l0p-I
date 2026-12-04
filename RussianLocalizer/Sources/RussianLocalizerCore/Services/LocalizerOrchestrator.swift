@@ -115,6 +115,52 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
         logger.info("Localizer stopped")
     }
 
+    public func pause() async {
+        logger.info("Pausing localizer orchestrator")
+        
+        // Pause pipeline (stops processing but keeps extractors ready)
+        await pipeline.pause()
+
+        // Stop extractors to save battery
+        await accessibilityExtractor.stop()
+        await visionExtractor.stop()
+
+        // Hide overlay
+        overlayController.hideAll()
+
+        logger.info("Localizer paused")
+    }
+
+    public func resume() async {
+        logger.info("Resuming localizer orchestrator")
+
+        // Restart extractors
+        do {
+            try await accessibilityExtractor.start()
+            
+            let config = await state.config
+            if config.performanceMode != .powerSave {
+                let visionStatus = await permissionManager.screenCaptureStatus
+                if visionStatus == .granted {
+                    try? await visionExtractor.start()
+                }
+            }
+        } catch {
+            logger.error("Failed to resume extractors: \(error.localizedDescription)")
+        }
+
+        // Resume pipeline with current streams
+        await pipeline.resume(
+            accessibilityStream: accessibilityExtractor.snapshots,
+            visionStream: visionExtractor.snapshots,
+            translator: translator,
+            overlay: overlayController,
+            state: state
+        )
+
+        logger.info("Localizer resumed")
+    }
+
     public func toggle() async {
         let config = await configurationStore.configuration
         await configurationStore.update { $0.isEnabled = !config.isEnabled }
@@ -236,6 +282,33 @@ private actor TranslationPipeline {
         isRunning = false
     }
 
+    func pause() {
+        isRunning = false
+        pipelineTask?.cancel()
+        pipelineTask = nil
+    }
+
+    func resume(
+        accessibilityStream: AsyncStream<ScreenTextSnapshot>,
+        visionStream: AsyncStream<ScreenTextSnapshot>,
+        translator: Translator,
+        overlay: OverlayController,
+        state: OrchestratorState
+    ) {
+        guard !isRunning else { return }
+        isRunning = true
+        
+        pipelineTask = Task { [weak self] in
+            await self?.runPipeline(
+                accessibilityStream: accessibilityStream,
+                visionStream: visionStream,
+                translator: translator,
+                overlay: overlay,
+                state: state
+            )
+        }
+    }
+
     private func runPipeline(
         accessibilityStream: AsyncStream<ScreenTextSnapshot>,
         visionStream: AsyncStream<ScreenTextSnapshot>,
@@ -257,10 +330,11 @@ private actor TranslationPipeline {
         _ secondary: AsyncStream<ScreenTextSnapshot>
     ) -> AsyncStream<ScreenTextSnapshot> {
         AsyncStream { continuation in
-            var secondaryLatest: ScreenTextSnapshot?
+            var lastYielded: ScreenTextSnapshot?
 
             Task {
                 for await snapshot in primary {
+                    lastYielded = snapshot
                     continuation.yield(snapshot)
                 }
                 continuation.finish()
@@ -268,9 +342,9 @@ private actor TranslationPipeline {
 
             Task {
                 for await snapshot in secondary {
-                    secondaryLatest = snapshot
-                    // Vision snapshots are supplementary - only yield if significantly different
-                    if let last = secondaryLatest, hasSignificantChanges(snapshot, last) {
+                    // Vision snapshots are supplementary - only yield if significantly different from last yielded
+                    if lastYielded == nil || hasSignificantChanges(snapshot, lastYielded) {
+                        lastYielded = snapshot
                         continuation.yield(snapshot)
                     }
                 }

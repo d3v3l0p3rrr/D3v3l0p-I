@@ -88,7 +88,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func setupServices() {
-        translator = OnDeviceTranslator()
+        // NOTE: Keyboard extension should NOT create its own OnDeviceTranslator instance.
+        // Translations should be requested from the main app via Darwin notifications
+        // or native messaging host to avoid duplicating model loading and cache.
+        // For now, translation requests are sent via DarwinNotificationCenter.
+        translator = nil
     }
 
     private func setupKeyboardView() {

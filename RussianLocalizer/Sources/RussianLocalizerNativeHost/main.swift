@@ -160,6 +160,9 @@ final class NativeMessagingHost {
     // Progress tracking
     private var progressStreams: [String: AsyncStream<ProgressPayload>.Continuation] = [:]
 
+    // Signal-safe shutdown flag
+    private var shutdownRequested = false
+
     init() {
         self.translator = OnDeviceTranslator(maxConcurrentTranslations: 4)
         self.standardInput = FileHandle.standardInput
@@ -186,11 +189,12 @@ final class NativeMessagingHost {
     // MARK: - Signal Handling
 
     private func setupSignalHandlers() {
+        // Use a simple flag instead of capturing self in signal handler
         signal(SIGTERM) { _ in
-            Task { await self.shutdown() }
+            shutdownRequested = true
         }
         signal(SIGINT) { _ in
-            Task { await self.shutdown() }
+            shutdownRequested = true
         }
     }
 
@@ -258,12 +262,12 @@ final class NativeMessagingHost {
     // MARK: - Message Reading
 
     private func readLoop() async {
-        while isRunning {
+        while isRunning && !shutdownRequested {
             do {
                 let message = try await readMessage()
                 await handleMessage(message)
             } catch {
-                if isRunning {
+                if isRunning && !shutdownRequested {
                     logger.error("Read error: \(error.localizedDescription)")
                     // Brief pause before retry
                     try? await Task.sleep(nanoseconds: 100_000_000)

@@ -142,12 +142,14 @@ public enum PerformanceMode: String, CaseIterable, Codable, Sendable {
     case powerSave = "powerSave"
     case balanced = "balanced"
     case quality = "quality"
+    case adaptive = "adaptive"
 
     public var displayName: String {
         switch self {
         case .powerSave: return "Экономия энергии"
         case .balanced: return "Сбалансированный"
         case .quality: return "Качество"
+        case .adaptive: return "Адаптивный"
         }
     }
 
@@ -156,17 +158,25 @@ public enum PerformanceMode: String, CaseIterable, Codable, Sendable {
         case .powerSave: return 2.0
         case .balanced: return 0.5
         case .quality: return 0.2
+        case .adaptive: return 0.5 // Base interval, will adapt
         }
     }
 
     /// Vision OCR revision for this performance mode
     public var ocrRevision: Int {
         switch self {
-        case .powerSave: return VNRecognizeTextRequestRevision1
-        case .balanced: return VNRecognizeTextRequestRevision2
+        case .powerSave: return VNRecognizeTextRequestRevision3
+        case .balanced: return VNRecognizeTextRequestRevision3
         case .quality: return VNRecognizeTextRequestRevision3
+        case .adaptive: return VNRecognizeTextRequestRevision3
         }
     }
+    
+    /// Whether this mode adapts scan interval based on content changes
+    public var isAdaptive: Bool {
+        return self == .adaptive
+    }
+}
 }
 
 /// Main configuration for the localizer
@@ -179,6 +189,7 @@ public struct LocalizerConfiguration: Codable, Sendable, Equatable {
     public var excludedApps: Set<String> = []
     public var minConfidence: Float = 0.7
     public var translationDelay: TimeInterval = 0.3
+    public var enableClipboardMonitoring: Bool = false
 
     public init() {}
 }

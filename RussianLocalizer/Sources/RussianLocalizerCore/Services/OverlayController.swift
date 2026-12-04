@@ -14,6 +14,31 @@ public final class OverlayControllerImpl: OverlayController, @unchecked Sendable
         @Published var bounds: CGRect = .zero
         @Published var style: OverlayStyle = .inline
         @Published var isVisible = false
+        
+        // Centralized tooltip state
+        @Published var visibleTooltipID: UUID?
+        private var tooltipTimer: Task<Void, Never>?
+        
+        func showTooltip(for elementID: UUID) {
+            visibleTooltipID = elementID
+            scheduleHide()
+        }
+        
+        func hideTooltip() {
+            visibleTooltipID = nil
+            tooltipTimer?.cancel()
+            tooltipTimer = nil
+        }
+        
+        private func scheduleHide() {
+            tooltipTimer?.cancel()
+            tooltipTimer = Task {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled {
+                    await MainActor.run { visibleTooltipID = nil }
+                }
+            }
+        }
     }
 
     private let state = OverlayState()
@@ -108,7 +133,7 @@ private struct OverlayRootView: View {
                     case .inline:
                         InlineOverlay(elements: state.elements, screenBounds: state.bounds)
                     case .tooltip:
-                        TooltipOverlay(elements: state.elements, screenBounds: state.bounds)
+                        TooltipOverlay(elements: state.elements, screenBounds: state.bounds, state: state)
                     case .sidebar:
                         SidebarOverlay(elements: state.elements, screenBounds: state.bounds)
                     case .minimal:
@@ -131,18 +156,20 @@ private struct InlineOverlay: View {
     let screenBounds: CGRect
 
     var body: some View {
-        ForEach(elements.filter(\.isTranslated)) { element in
+        ForEach(elements.filter(\.isTranslated), id: \.id) { element in
             InlineTranslationView(element: element)
                 .position(
                     x: element.boundingBox.midX,
                     y: element.boundingBox.midY
                 )
+                .animation(.spring(response: 0.3, dampingFraction: 0.8), value: element.boundingBox)
         }
     }
 }
 
 private struct InlineTranslationView: View {
     let element: TextElement
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Text(element.displayText)
@@ -150,6 +177,7 @@ private struct InlineTranslationView: View {
             .foregroundStyle(.primary)
             .lineLimit(maxLines(for: element))
             .minimumScaleFactor(0.5)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(width: element.boundingBox.width, height: element.boundingBox.height, alignment: .center)
             .background(
                 RoundedRectangle(cornerRadius: 4)
@@ -158,11 +186,17 @@ private struct InlineTranslationView: View {
             )
             .padding(2)
             .clipped()
+            .accessibilityLabel("Перевод: \(element.displayText)")
+            .accessibilityHint("Оригинал: \(element.originalText)")
+            .accessibilityAddTraits(.isStaticText)
     }
 
     private func fontSize(for element: TextElement) -> CGFloat {
         let h = element.boundingBox.height
-        return max(min(h * 0.85, 28), 10)
+        let baseSize = max(min(h * 0.85, 28), 10)
+        // Scale with Dynamic Type
+        let maxSize = min(baseSize * 1.5, 40)
+        return min(baseSize, maxSize)
     }
 
     private func maxLines(for element: TextElement) -> Int {
@@ -175,10 +209,11 @@ private struct InlineTranslationView: View {
 private struct TooltipOverlay: View {
     let elements: [TextElement]
     let screenBounds: CGRect
+    @ObservedObject var state: OverlayControllerImpl.OverlayState
 
     var body: some View {
-        ForEach(elements.filter(\.isTranslated)) { element in
-            TooltipHitArea(element: element, screenBounds: screenBounds)
+        ForEach(elements.filter(\.isTranslated), id: \.id) { element in
+            TooltipHitArea(element: element, screenBounds: screenBounds, state: state)
         }
     }
 }
@@ -186,46 +221,27 @@ private struct TooltipOverlay: View {
 private struct TooltipHitArea: View {
     let element: TextElement
     let screenBounds: CGRect
+    @ObservedObject var state: OverlayControllerImpl.OverlayState
 
-    @State private var isVisible = false
-    @State private var showTimer: Task<Void, Never>?
+    var isVisible: Bool {
+        state.visibleTooltipID == element.id
+    }
 
     var body: some View {
         Color.clear
             .frame(width: element.boundingBox.width, height: element.boundingBox.height)
             .position(x: element.boundingBox.midX, y: element.boundingBox.midY)
-            .onTapGesture { toggleTooltip() }
-            .onLongPressGesture(minimumDuration: 0.25) { toggleTooltip() }
+            .onTapGesture { state.showTooltip(for: element.id) }
+            .onLongPressGesture(minimumDuration: 0.25) { state.showTooltip(for: element.id) }
             .onHover { hovering in
-                if hovering { showTooltip() } else { scheduleHide() }
+                if hovering { state.showTooltip(for: element.id) } else { state.hideTooltip() }
             }
             .overlay {
-                if isVisible {
+                if state.visibleTooltipID == element.id {
                     TooltipBubble(element: element, screenBounds: screenBounds)
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                         .zIndex(1)
                 }
-            }
-    }
-
-    private func toggleTooltip() {
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-            isVisible.toggle()
-        }
-        if isVisible { scheduleHide() }
-    }
-
-    private func showTooltip() {
-        showTimer?.cancel()
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { isVisible = true }
-    }
-
-    private func scheduleHide() {
-        showTimer?.cancel()
-        showTimer = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !Task.isCancelled {
-                await MainActor.run { withAnimation { isVisible = false } }
             }
         }
     }
@@ -262,6 +278,9 @@ private struct TooltipBubble: View {
             x: min(max(element.boundingBox.midX, 60), screenBounds.width - 60),
             y: max(element.boundingBox.minY - 50, 60)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Перевод: \(element.displayText)")
+        .accessibilityHint("Оригинал: \(element.originalText)")
     }
 }
 
@@ -312,7 +331,7 @@ private struct SidebarOverlay: View {
             // List
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(translated) { element in
+                    ForEach(translated, id: \.id) { element in
                         TranslationSidebarRow(element: element)
                     }
                 }
@@ -356,6 +375,9 @@ private struct TranslationSidebarRow: View {
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Перевод: \(element.displayText)")
+        .accessibilityHint("Оригинал: \(element.originalText)")
     }
 }
 
@@ -452,5 +474,8 @@ private struct MinimalDetailView: View {
         )
         .frame(maxWidth: 300)
         .position(x: screenBounds.width - 180, y: 140)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Перевод: \(element.displayText)")
+        .accessibilityHint("Оригинал: \(element.originalText)")
     }
 }

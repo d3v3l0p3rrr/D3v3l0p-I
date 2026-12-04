@@ -80,6 +80,8 @@ public protocol LocalizerOrchestrator: Sendable {
     var statePublisher: AnyPublisher<LocalizerState, Never> { get }
     func start() async throws
     func stop() async
+    func pause() async
+    func resume() async
     func toggle() async
     func translateSelection(at point: CGPoint) async -> String?
 }

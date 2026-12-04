@@ -9,15 +9,11 @@ public final class PermissionManagerImpl: PermissionManager, @unchecked Sendable
 
     public var accessibilityStatus: PermissionStatus {
         get async {
-            // On iOS, there's no direct API to check accessibility permission
-            // We check if we can access UIAccessibility features
-            let hasAccess = UIAccessibility.isVoiceOverRunning ||
-                           UIAccessibility.isSwitchControlRunning ||
-                           UIAccessibility.isAssistiveTouchRunning
-
-            // For our use case (keyboard extension, etc.), we consider it granted
-            // if the user has enabled our keyboard extension in Settings
-            return hasAccess ? .granted : .notDetermined
+            // On iOS, there's no direct API to check if our keyboard extension is enabled
+            // The actual permission is granted when user enables the keyboard in Settings
+            // We return .notDetermined to prompt the user to check/enable in Settings
+            // The app will work with keyboard extension for text access regardless
+            return .notDetermined
         }
     }
 
