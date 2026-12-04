@@ -1,0 +1,115 @@
+# SwiftFormat Configuration for RussianLocalizer
+# Swift 6.0 / 2026 standards
+
+# Indentation
+indent 4
+tabwidth 4
+use-tabs false
+
+# Line breaks
+linebreaks lf
+maxwidth 120
+
+# Spacing
+spacearoundoperators true
+spacearoundbraces true
+spacearoundbrackets false
+spacearoundparens false
+spacebeforeparens true
+
+# Braces
+allman false
+braceposition same-line
+braces true
+bracevoid false
+
+# Semicolons
+semicolons none
+
+# Imports
+imports remove-unused
+imports sort
+
+# Modifiers
+modifierorder:
+  - access
+  - override
+  - static
+  - mutating
+  - lazy
+  - final
+  - required
+  - convenience
+  - async
+  - throws
+  - actor
+
+# Attributes
+attributeindentation same-line
+attributeonnewline false
+
+# Closures
+closurebrace same-line
+closuredelimiter none
+trailingclosures always
+singleargclosure inline
+
+# Control flow
+ifdef indent
+elseposition same-line
+switchcase align
+switchcaseindentation single
+
+# Operators
+operatorfunc none
+infixoperators none
+
+# Literals
+hexgrouping 2
+hexprefix lowercase
+exponentcase lowercase
+
+# Numbers
+decimalgrouping 3
+decimalgrouping 3
+
+# Strings
+stringinterpolation reduce
+stripstringconcatenation true
+
+# Collections
+arraycommas always
+dictionarycommas always
+wraparrays beforefirst
+wrapdictionaries beforefirst
+wrapcollections beforefirst
+
+# Enums
+enumassociatedvalues same-line
+enumcases normal
+
+# Extensions
+extensionaccessmodifier never
+
+# Generics
+genericrequirements nextline
+
+# Protocol
+protocolgrouping none
+
+# Swift 6 concurrency
+asyncawait true
+actorisolated true
+
+# Swift 6 strict concurrency
+sendable true
+
+# Exclude
+exclude
+  .build
+  .swiftpm
+  Pods
+  Carthage
+  RussianLocalizer.xcodeproj
+  Resources
+  Tests/Snapshots

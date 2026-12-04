@@ -11,7 +11,7 @@ public final class MainViewModel {
     @Dependency(\.localizerOrchestrator) var orchestrator
     
     @ObservationIgnored
-    @Dependency(\.configurationStore) var configStore
+    @Dependency(\.configurationStore) var configurationStore
     
     @ObservationIgnored
     @Dependency(\.permissionManager) var permissionManager
@@ -36,7 +36,7 @@ public final class MainViewModel {
         }
         
         Task {
-            for await config in await configStore.configurationPublisher.values {
+            for await config in await configurationStore.configurationPublisher.values {
                 self.configuration = config
             }
         }

@@ -1,0 +1,387 @@
+name: CD - Release to App Store
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., 1.0.0)'
+        required: true
+        type: string
+      skip_tests:
+        description: 'Skip test suite (emergency only)'
+        required: false
+        type: boolean
+        default: false
+      release_type:
+        description: 'Release type'
+        required: false
+        type: choice
+        options:
+          - testflight
+          - appstore
+        default: testflight
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.app/Contents/Developer
+  XCODE_VERSION: "16.0"
+  IOS_DEPLOYMENT_TARGET: "18.0"
+  BUNDLE_ID: com.russianlocalizer.app
+
+jobs:
+  validate-tag:
+    name: Validate Tag & Version
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.extract_version.outputs.version }}
+      build_number: ${{ steps.extract_version.outputs.build_number }}
+      changelog: ${{ steps.generate_changelog.outputs.changelog }}
+      is_prerelease: ${{ steps.check_prerelease.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract Version from Tag
+        id: extract_version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.version }}"
+          else
+            TAG=${GITHUB_REF#refs/tags/v}
+          fi
+          echo "version=$TAG" >> $GITHUB_OUTPUT
+          # Build number from commit count
+          BUILD_NUMBER=$(git rev-list --count HEAD)
+          echo "build_number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
+
+      - name: Validate Version Format
+        run: |
+          VERSION="${{ steps.extract_version.outputs.version }}"
+          if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+(\.[0-9]+)?)?$ ]]; then
+            echo "::error::Invalid version format: $VERSION (expected semver)"
+            exit 1
+          fi
+
+      - name: Check Pre-release
+        id: check_prerelease
+        run: |
+          VERSION="${{ steps.extract_version.outputs.version }}"
+          if [[ $VERSION == *-* ]]; then
+            echo "is_prerelease=true" >> $GITHUB_OUTPUT
+          else
+            echo "is_prerelease=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Generate Changelog
+        id: generate_changelog
+        run: |
+          VERSION="${{ steps.extract_version.outputs.version }}"
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -n "$PREVIOUS_TAG" ]; then
+            CHANGELOG=$(git log --pretty=format:"- %s (%an)" $PREVIOUS_TAG..HEAD)
+          else
+            CHANGELOG=$(git log --pretty=format:"- %s (%an)" HEAD)
+          fi
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          echo "$CHANGELOG" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Update Info.plist Version
+        run: |
+          VERSION="${{ steps.extract_version.outputs.version }}"
+          BUILD_NUMBER="${{ steps.extract_version.outputs.build_number }}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Resources/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" Resources/Info.plist
+          echo "Updated Info.plist: $VERSION ($BUILD_NUMBER)"
+
+  test-suite:
+    name: Full Test Suite
+    runs-on: macos-15
+    needs: validate-tag
+    if: ${{ !inputs.skip_tests }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app
+
+      - name: Install xcpretty
+        run: gem install xcpretty --no-document
+
+      - name: Run All Tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project RussianLocalizer.xcodeproj \
+            -scheme RussianLocalizer \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            -enableCodeCoverage YES \
+            | xcpretty
+
+      - name: Upload Test Results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: build/TestResults*.xcresult
+          retention-days: 30
+
+  setup-fastlane:
+    name: Setup Fastlane & Match
+    runs-on: macos-15
+    needs: [validate-tag, test-suite]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ./fastlane
+
+      - name: Install Fastlane
+        run: bundle install
+        working-directory: ./fastlane
+
+      - name: Configure Git for Match
+        run: |
+          git config --global user.email "github-actions@users.noreply.github.com"
+          git config --global user.name "GitHub Actions"
+
+      - name: Decrypt Match Repository
+        if: env.MATCH_GIT_URL != ''
+        run: |
+          echo "${MATCH_PASSWORD}" | base64 -d > /tmp/match_pass.txt
+        env:
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Sync Certificates & Profiles (Match)
+        run: |
+          bundle exec fastlane match appstore --readonly
+        env:
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+
+  build-release:
+    name: Build Release Archive
+    runs-on: macos-15
+    needs: setup-fastlane
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ./fastlane
+
+      - name: Build with Fastlane Gym
+        run: |
+          bundle exec fastlane build
+        env:
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+          FASTLANE_USER: ${{ secrets.FASTLANE_USER }}
+          FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RussianLocalizer-IPA
+          path: fastlane/build/*.ipa
+          retention-days: 90
+
+      - name: Upload dSYM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RussianLocalizer-dSYM
+          path: fastlane/build/*.dSYM.zip
+          retention-days: 90
+
+  upload-testflight:
+    name: Upload to TestFlight
+    runs-on: macos-15
+    needs: build-release
+    if: github.event.inputs.release_type != 'appstore' || github.event_name == 'push'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download IPA Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: RussianLocalizer-IPA
+          path: fastlane/build
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ./fastlane
+
+      - name: Upload to TestFlight (Pilot)
+        run: |
+          bundle exec fastlane beta
+        env:
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+          FASTLANE_USER: ${{ secrets.FASTLANE_USER }}
+          FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
+
+  create-github-release:
+    name: Create GitHub Release
+    runs-on: macos-15
+    needs: [validate-tag, build-release]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download IPA Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: RussianLocalizer-IPA
+          path: build/Export
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.validate-tag.outputs.version }}
+          name: RussianLocalizer v${{ needs.validate-tag.outputs.version }}
+          body: |
+            ## Changes
+            ${{ needs.validate-tag.outputs.changelog }}
+
+            ## Installation
+            Download the IPA below and install via TestFlight or Xcode.
+
+            ## Build Info
+            - Version: ${{ needs.validate-tag.outputs.version }}
+            - Build: ${{ needs.validate-tag.outputs.build_number }}
+            - iOS: 18.0+
+            - Swift: 6.0
+          files: |
+            build/Export/*.ipa
+          generate_release_notes: false
+          draft: false
+          prerelease: ${{ needs.validate-tag.outputs.is_prerelease }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  promote-to-production:
+    name: Promote to App Store (Manual)
+    runs-on: macos-15
+    needs: [upload-testflight, create-github-release]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_type == 'appstore'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ./fastlane
+
+      - name: Promote to App Store
+        run: |
+          bundle exec fastlane release
+        env:
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+          FASTLANE_USER: ${{ secrets.FASTLANE_USER }}
+          FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
+
+      - name: Notify Production Release
+        if: env.SLACK_WEBHOOK_URL != ''
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"🚀 RussianLocalizer v${{ needs.validate-tag.outputs.version }} promoted to App Store!\"}" \
+            ${{ secrets.SLACK_WEBHOOK_URL }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  notify:
+    name: Notify Slack/Discord
+    runs-on: macos-15
+    needs: [upload-testflight, create-github-release, promote-to-production]
+    if: always()
+    steps:
+      - name: Determine Status
+        id: status
+        run: |
+          TF_RESULT="${{ needs.upload-testflight.result }}"
+          GH_RESULT="${{ needs.create-github-release.result }}"
+          PROD_RESULT="${{ needs.promote-to-production.result }}"
+
+          # Check if TestFlight was skipped (appstore release)
+          if [[ "${{ github.event.inputs.release_type }}" == "appstore" && "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            if [[ "$PROD_RESULT" == "success" && "$GH_RESULT" == "success" ]]; then
+              echo "status=success" >> $GITHUB_OUTPUT
+              echo "message=✅ Release v${{ needs.validate-tag.outputs.version }} deployed to App Store successfully!" >> $GITHUB_OUTPUT
+            else
+              echo "status=failure" >> $GITHUB_OUTPUT
+              echo "message=❌ Release v${{ needs.validate-tag.outputs.version }} failed!" >> $GITHUB_OUTPUT
+            fi
+          else
+            if [[ "$TF_RESULT" == "success" && "$GH_RESULT" == "success" ]]; then
+              echo "status=success" >> $GITHUB_OUTPUT
+              echo "message=✅ Release v${{ needs.validate-tag.outputs.version }} deployed to TestFlight successfully!" >> $GITHUB_OUTPUT
+            else
+              echo "status=failure" >> $GITHUB_OUTPUT
+              echo "message=❌ Release v${{ needs.validate-tag.outputs.version }} failed!" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+      - name: Notify Slack
+        if: env.SLACK_WEBHOOK_URL != ''
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"${{ steps.status.outputs.message }}\n🔗 <${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.validate-tag.outputs.version }}|View Release>\"}" \
+            ${{ secrets.SLACK_WEBHOOK_URL }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Notify Discord
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data "{\"content\":\"${{ steps.status.outputs.message }}\n🔗 ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.validate-tag.outputs.version }}\"}" \
+            ${{ secrets.DISCORD_WEBHOOK_URL }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

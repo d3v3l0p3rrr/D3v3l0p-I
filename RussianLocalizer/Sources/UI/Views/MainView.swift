@@ -4,6 +4,9 @@ import Dependencies
 /// Main app entry view
 public struct MainView: View {
     @State private var viewModel = MainViewModel()
+    @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
+    @State private var showPermissions = false
+    @State private var showOnboarding = false
     
     public init() {}
     
@@ -51,8 +54,26 @@ public struct MainView: View {
             .sheet(isPresented: $viewModel.showSettings) {
                 SettingsView(viewModel: viewModel)
             }
+            .sheet(isPresented: $showPermissions) {
+                PermissionsView(isPresented: $showPermissions)
+            }
+            .fullScreenCover(isPresented: $showOnboarding) {
+                OnboardingView(hasCompletedOnboarding: $hasCompletedOnboarding)
+            }
             .onAppear {
                 viewModel.onAppear()
+                checkFirstLaunch()
+            }
+        }
+    }
+    
+    private func checkFirstLaunch() {
+        if !hasCompletedOnboarding {
+            showOnboarding = true
+        } else if viewModel.accessibilityStatus != .granted {
+            // Show permissions after onboarding if not granted
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                showPermissions = true
             }
         }
     }

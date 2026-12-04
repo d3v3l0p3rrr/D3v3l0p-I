@@ -1,0 +1,100 @@
+# SwiftLint Configuration for RussianLocalizer
+# Based on Swift 6.0 / 2026 best practices
+
+disabled_rules:
+  - trailing_whitespace
+  - line_length
+  - file_length
+  - type_body_length
+  - function_body_length
+  - function_parameter_count
+  - cyclomatic_complexity
+  - nesting
+  - large_tuple
+  - identifier_name
+  - todo
+  - orphaned_doc_comment
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - force_unwrapping
+  - implicit_return
+  - multiline_parameters
+  - multiline_arguments
+  - closure_spacing
+  - empty_enum_arguments
+  - explicit_init
+  - fatal_error_message
+  - first_where
+  - force_cast
+  - force_try
+  - Nimble
+  - no_grouping_extension
+  - no_extension_access_modifier
+  - override_in_extension
+  - pattern_matching_keywords
+  - redundant_nil_coalescing
+  - redundant_type_annotation
+  - sorted_imports
+  - static_operator
+  - strong_iboutlet
+  - switch_case_alignment
+  - toggle_bool
+  - unavailable_function
+  - unneeded_parentheses_in_closure_argument
+  - vertical_parameter_alignment_on_call
+  - vertical_whitespace_closing_braces
+  - vertical_whitespace_opening_braces
+  - yoda_condition
+  - explicit_self
+  - explicit_type_interface
+
+included:
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+  - .swiftpm
+  - Pods
+  - Carthage
+  - RussianLocalizer.xcodeproj
+  - Resources
+
+# Custom rules
+custom_rules:
+  # Require async/await over completion handlers
+  - name: "prefer_async_await"
+    regex: 'completion\s*:\s*@escaping\s*\([^)]*\)\s*->\s*Void'
+    message: "Prefer async/await over completion handlers"
+    severity: warning
+
+  # Require @MainActor for UI code
+  - name: "main_actor_ui"
+    regex: '(class|struct)\s+\w+View\s*:'
+    message: "UI types should be @MainActor"
+    severity: warning
+    match_kinds:
+      - keyword
+    excluded:
+      - "Test"
+
+  # No print in production
+  - name: "no_print"
+    regex: '\bprint\('
+    message: "Use Logger instead of print"
+    severity: warning
+
+  # Require Sendable on public types
+  - name: "sendable_conformance"
+    regex: '^public\s+(class|struct|enum)\s+\w+'
+    message: "Public types should declare Sendable conformance"
+    severity: warning
+
+# Configuration
+analyzer_rules:
+  - explicit_self
+  - explicit_type_interface
+
+reporter: "xcode"

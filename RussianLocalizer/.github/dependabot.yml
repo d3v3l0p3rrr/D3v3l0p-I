@@ -1,0 +1,112 @@
+version: 2
+updates:
+  # GitHub Actions dependencies
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "github-actions"
+    # Auto-merge for patch/minor updates
+    allow:
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-patch"
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-minor"
+    # Require manual review for major updates
+    ignore:
+      - dependency-name: "*"
+        update-type: "version-update:semver-major"
+    # Group updates to reduce PR noise
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+  # Swift Package Manager dependencies
+  - package-ecosystem: "swift"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "swift"
+    # Auto-merge for patch/minor updates
+    allow:
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-patch"
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-minor"
+    # Require manual review for major updates
+    ignore:
+      - dependency-name: "*"
+        update-type: "version-update:semver-major"
+    # Group related packages
+    groups:
+      pointfreeco:
+        patterns:
+          - "pointfreeco/*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+      apple:
+        patterns:
+          - "apple/*"
+          - "swiftlang/*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+  # RubyGems (Fastlane, etc.)
+  - package-ecosystem: "bundler"
+    directory: "/fastlane"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "ruby"
+    # Auto-merge for patch/minor updates
+    allow:
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-patch"
+      - dependency-type: "direct"
+        dependency-name: "*"
+        update-type: "version-update:semver-minor"
+    ignore:
+      - dependency-name: "*"
+        update-type: "version-update:semver-major"
+    groups:
+      fastlane:
+        patterns:
+          - "fastlane*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+      danger:
+        patterns:
+          - "danger*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+
+# Auto-merge configuration (requires branch protection rules)
+# This works with GitHub's auto-merge feature when enabled on the repository
+# and branch protection requires status checks to pass

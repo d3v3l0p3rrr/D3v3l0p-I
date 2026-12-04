@@ -1,0 +1,51 @@
+# CODEOWNERS for RussianLocalizer
+# These users/teams will be automatically requested for review on PRs
+
+# Global owners - all files
+* @russianlocalizer/core-team
+
+# Core architecture - critical changes require core team approval
+/Sources/RussianLocalizerCore/ @russianlocalizer/core-team
+/Sources/UI/ @russianlocalizer/core-team
+
+# Keyboard extension - specialized review
+/Sources/Keyboard/ @russianlocalizer/keyboard-team @russianlocalizer/core-team
+
+# Safari extension - specialized review
+/SafariExtension/ @russianlocalizer/web-team @russianlocalizer/core-team
+
+# Tests - require test coverage review
+/Tests/ @russianlocalizer/qa-team @russianlocalizer/core-team
+
+# Build configuration - critical for CI/CD
+/RussianLocalizer.xcodeproj/ @russianlocalizer/devops-team @russianlocalizer/core-team
+/Package.swift @russianlocalizer/devops-team @russianlocalizer/core-team
+/ExportOptions.plist @russianlocalizer/devops-team
+
+# Fastlane - deployment configuration
+/fastlane/ @russianlocalizer/devops-team @russianlocalizer/core-team
+/Gemfile* @russianlocalizer/devops-team
+
+# GitHub Actions workflows - CI/CD changes
+/.github/workflows/ @russianlocalizer/devops-team @russianlocalizer/core-team
+/.github/dependabot.yml @russianlocalizer/devops-team
+/.github/dependency-review-config.yml @russianlocalizer/security-team @russianlocalizer/devops-team
+/.github/codeql/ @russianlocalizer/security-team
+
+# Documentation - docs team
+/*.md @russianlocalizer/docs-team
+/ARCHITECTURE.md @russianlocalizer/core-team @russianlocalizer/docs-team
+/CONTRIBUTING.md @russianlocalizer/core-team @russianlocalizer/docs-team
+/PRIVACY_POLICY.md @russianlocalizer/legal-team @russianlocalizer/docs-team
+
+# Security-sensitive files
+/Resources/*.entitlements @russianlocalizer/security-team @russianlocalizer/core-team
+/Resources/Info.plist @russianlocalizer/security-team @russianlocalizer/core-team
+
+# Configuration files
+/.swiftlint.yml @russianlocalizer/core-team
+/.swiftformat @russianlocalizer/core-team
+/Dangerfile @russianlocalizer/core-team @russianlocalizer/devops-team
+
+# Release automation
+/CHANGELOG.md @russianlocalizer/core-team @russianlocalizer/release-team

@@ -1,0 +1,34 @@
+# Dangerfile for RussianLocalizer
+# Runs on PRs to enforce conventions and quality
+
+# Fail if PR is too large
+warn("Large PR (>500 lines changed) - consider splitting") if git.lines_of_code > 500
+
+# Warn if no description
+warn("Please add a description to your PR") if github.pr_body.empty?
+
+# Warn if no labels
+warn("Please add labels to your PR") if github.pr_labels.empty?
+
+# Check for CHANGELOG entry
+if !git.modified_files.include?("CHANGELOG.md") && !git.added_files.include?("CHANGELOG.md")
+  warn("Consider adding a CHANGELOG.md entry for your changes")
+end
+
+# Check for tests
+has_test_changes = git.modified_files.any? { |f| f.include?("Tests/") } || git.added_files.any? { |f| f.include?("Tests/") }
+has_source_changes = git.modified_files.any? { |f| f.include?("Sources/") } || git.added_files.any? { |f| f.include?("Sources/") }
+
+if has_source_changes && !has_test_changes
+  warn("Source code changed but no test changes - consider adding tests")
+end
+
+# SwiftLint integration
+swiftlint.config_file = '.swiftlint.yml'
+swiftlint.lint_files inline_mode: true
+
+# Check for common Swift issues
+message("✅ Danger checks completed")
+
+# Fail on errors, warn on warnings
+fail_on_warnings = false

@@ -6,6 +6,10 @@ public struct SettingsView: View {
     @Bindable var viewModel: MainViewModel
     @Environment(\.dismiss) private var dismiss
     
+    @State private var showExcludedApps = false
+    @State private var showHistory = false
+    @State private var showAbout = false
+    
     public var body: some View {
         NavigationStack {
             Form {
@@ -72,32 +76,16 @@ public struct SettingsView: View {
                 
                 // Excluded Apps
                 Section {
-                    if viewModel.configuration.excludedApps.isEmpty {
-                        Text("Нет исключений")
-                            .foregroundStyle(.secondary)
-                            .font(.caption)
-                    } else {
-                        ForEach(Array(viewModel.configuration.excludedApps).sorted(), id: \.self) { bundleId in
-                            HStack {
-                                Text(bundleId)
-                                    .font(.system(.caption, design: .monospaced))
-                                Spacer()
-                                Button(role: .destructive) {
-                                    viewModel.updateConfig { $0.excludedApps.remove(bundleId) }
-                                } label: {
-                                    Image(systemName: "minus.circle.fill")
-                                }
-                            }
+                    NavigationLink {
+                        ExcludedAppsView(viewModel: ExcludedAppsViewModel(configurationStore: configurationStore))
+                    } label: {
+                        HStack {
+                            Label("Исключенные приложения", systemImage: "eye.slash")
+                            Spacer()
+                            Text("\(viewModel.configuration.excludedApps.count)")
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    
-                    Button {
-                        // Would show app picker
-                    } label: {
-                        Label("Добавить приложение", systemImage: "plus")
-                    }
-                } header: {
-                    Label("Исключения", systemImage: "eye.slash")
                 } footer: {
                     Text("Текст в этих приложениях не будет переводиться")
                 }
@@ -180,15 +168,16 @@ public struct SettingsView: View {
                         Label("Сбросить настройки", systemImage: "arrow.counterclockwise")
                     }
                     
-                    Link(destination: URL(string: "https://github.com/russianlocalizer/privacy")!) {
-                        Label("Политика приватности", systemImage: "hand.raised")
+                    NavigationLink {
+                        TranslationHistoryView()
+                    } label: {
+                        Label("История переводов", systemImage: "clock.arrow.circlepath")
                     }
                     
-                    HStack {
-                        Text("Версия")
-                        Spacer()
-                        Text("1.0.0")
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        AboutView()
+                    } label: {
+                        Label("О приложении", systemImage: "info.circle")
                     }
                 } header: {
                     Label("О приложении", systemImage: "info.circle")
