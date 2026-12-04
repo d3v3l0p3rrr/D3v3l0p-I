@@ -5,10 +5,10 @@ import Foundation
 @Suite("OnDeviceTranslator Tests")
 struct OnDeviceTranslatorTests {
     
-    var mockTranslator: MockOnDeviceTranslator!
+    var mockTranslator: MockTranslator!
     
     init() {
-        mockTranslator = MockOnDeviceTranslator()
+        mockTranslator = MockTranslator()
     }
     
     @Test("OnDeviceTranslator basic translation")
@@ -19,9 +19,9 @@ struct OnDeviceTranslatorTests {
         
         #expect(result == "Привет")
         #expect(mockTranslator.translateCallCount == 1)
-        #expect(mockTranslator.lastRequest?.text == "Hello")
-        #expect(mockTranslator.lastRequest?.from == "en")
-        #expect(mockTranslator.lastRequest?.to == "ru")
+        #expect(mockTranslator.lastTranslateRequest?.text == "Hello")
+        #expect(mockTranslator.lastTranslateRequest?.from == "en")
+        #expect(mockTranslator.lastTranslateRequest?.to == "ru")
     }
     
     @Test("OnDeviceTranslator auto-detect source language")
@@ -31,7 +31,7 @@ struct OnDeviceTranslatorTests {
         let result = try await mockTranslator.translate("Hello", from: nil, to: "ru")
         
         #expect(result == "Привет")
-        #expect(mockTranslator.lastRequest?.from == nil)
+        #expect(mockTranslator.lastTranslateRequest?.from == nil)
     }
     
     @Test("OnDeviceTranslator returns default when no mock set")
@@ -43,7 +43,7 @@ struct OnDeviceTranslatorTests {
     
     @Test("OnDeviceTranslator throws when configured")
     func onDeviceTranslatorThrows() async {
-        mockTranslator.shouldThrow = true
+        mockTranslator.shouldThrowOnTranslate = true
         
         await #expect(throws: LocalizerError.translationUnavailable) {
             try await mockTranslator.translate("Hello", from: "en", to: "ru")
@@ -51,40 +51,41 @@ struct OnDeviceTranslatorTests {
     }
     
     @Test("OnDeviceTranslator language support check")
-    func onDeviceTranslatorLanguageSupport() {
-        #expect(mockTranslator.isLanguageSupported("ru") == true)
-        #expect(mockTranslator.isLanguageSupported("en") == true)
-        #expect(mockTranslator.isLanguageSupported("es") == true)
-        #expect(mockTranslator.isLanguageSupported("fr") == false)
-    }
-    
-    @Test("OnDeviceTranslator model loaded status")
-    func onDeviceTranslatorModelLoaded() {
-        #expect(mockTranslator.isModelLoaded == true)
+    func onDeviceTranslatorLanguageSupport() async {
+        mockTranslator.setLanguagePairSupported(true, from: "en", to: "ru")
+        mockTranslator.setLanguagePairSupported(true, from: "en", to: "en")
+        mockTranslator.setLanguagePairSupported(true, from: "es", to: "es")
+        mockTranslator.setLanguagePairSupported(false, from: "fr", to: "fr")
         
-        mockTranslator.isModelLoadedValue = false
-        #expect(mockTranslator.isModelLoaded == false)
+        #expect(await mockTranslator.isLanguagePairSupported(from: "en", to: "ru") == true)
+        #expect(await mockTranslator.isLanguagePairSupported(from: "en", to: "en") == true)
+        #expect(await mockTranslator.isLanguagePairSupported(from: "es", to: "es") == true)
+        #expect(await mockTranslator.isLanguagePairSupported(from: "fr", to: "fr") == false)
     }
     
-    @Test("OnDeviceTranslator supported languages")
-    func onDeviceTranslatorSupportedLanguages() {
-        let languages = mockTranslator.supportedLanguages
-        #expect(languages.contains("ru"))
-        #expect(languages.contains("en"))
-        #expect(languages.count == 3)
-    }
-    
-    @Test("OnDeviceTranslator preload model")
-    func onDeviceTranslatorPreloadModel() async throws {
-        try await mockTranslator.preloadModel(for: "ru")
-        #expect(mockTranslator.isModelLoadedValue == true)
+    @Test("OnDeviceTranslator model preparation")
+    func onDeviceTranslatorModelPreparation() async throws {
+        try await mockTranslator.prepareTranslation(from: "en", to: "ru")
+        #expect(mockTranslator.prepareTranslationCallCount == 1)
+        #expect(mockTranslator.lastPrepareTranslationRequest?.from == "en")
+        #expect(mockTranslator.lastPrepareTranslationRequest?.to == "ru")
     }
     
     @Test("OnDeviceTranslator preload unsupported model throws")
     func onDeviceTranslatorPreloadUnsupported() async {
-        await #expect(throws: LocalizerError.modelNotLoaded) {
-            try await mockTranslator.preloadModel(for: "unsupported")
+        mockTranslator.shouldThrowOnPrepare = true
+        
+        await #expect(throws: LocalizerError.translationUnavailable) {
+            try await mockTranslator.prepareTranslation(from: "en", to: "unsupported")
         }
+    }
+    
+    @Test("OnDeviceTranslator supported languages")
+    func onDeviceTranslatorSupportedLanguages() async {
+        let languages = await mockTranslator.availableLanguages()
+        #expect(languages.contains("ru"))
+        #expect(languages.contains("en"))
+        #expect(languages.count == 5) // ru, en, es, fr, de
     }
     
     @Test("OnDeviceTranslator translate delay simulation")
@@ -100,15 +101,15 @@ struct OnDeviceTranslatorTests {
     }
     
     @Test("OnDeviceTranslator reset clears state")
-    func onDeviceTranslatorReset() {
+    func onDeviceTranslatorReset() async throws {
         mockTranslator.setTranslation("Test", translation: "Тест")
-        _ = try? await mockTranslator.translate("Test", from: "en", to: "ru")
+        _ = try await mockTranslator.translate("Test", from: "en", to: "ru")
         
         mockTranslator.reset()
         
         #expect(mockTranslator.translateCallCount == 0)
         #expect(mockTranslator.mockTranslations.isEmpty)
-        #expect(mockTranslator.shouldThrow == false)
+        #expect(mockTranslator.shouldThrowOnTranslate == false)
     }
 }
 
@@ -162,21 +163,27 @@ struct TranslatorProtocolTests {
     }
     
     @Test("Translator language support")
-    func translatorLanguageSupport() {
-        #expect(mockTranslator.isLanguageSupported("ru") == true)
-        #expect(mockTranslator.isLanguageSupported("en") == true)
-        #expect(mockTranslator.isLanguageSupported("xx") == false)
+    func translatorLanguageSupport() async {
+        mockTranslator.setLanguagePairSupported(true, from: "en", to: "ru")
+        mockTranslator.setLanguagePairSupported(true, from: "en", to: "en")
+        mockTranslator.setLanguagePairSupported(false, from: nil, to: "xx")
+        
+        #expect(await mockTranslator.isLanguagePairSupported(from: "en", to: "ru") == true)
+        #expect(await mockTranslator.isLanguagePairSupported(from: "en", to: "en") == true)
+        #expect(await mockTranslator.isLanguagePairSupported(from: nil, to: "xx") == false)
     }
     
     @Test("Translator preload model")
     func translatorPreloadModel() async throws {
-        try await mockTranslator.preloadModel(for: "ru")
+        try await mockTranslator.prepareTranslation(from: "en", to: "ru")
     }
     
     @Test("Translator preload unsupported throws")
     func translatorPreloadUnsupported() async {
-        await #expect(throws: LocalizerError.modelNotLoaded) {
-            try await mockTranslator.preloadModel(for: "unsupported")
+        mockTranslator.shouldThrowOnPrepare = true
+        
+        await #expect(throws: LocalizerError.translationUnavailable) {
+            try await mockTranslator.prepareTranslation(from: "en", to: "unsupported")
         }
     }
     
@@ -214,9 +221,9 @@ struct TranslatorProtocolTests {
     }
     
     @Test("Translator reset")
-    func translatorReset() {
+    func translatorReset() async throws {
         mockTranslator.setTranslation("Test", translation: "Тест")
-        _ = try? await mockTranslator.translate("Test", from: "en", to: "ru")
+        _ = try await mockTranslator.translate("Test", from: "en", to: "ru")
         
         mockTranslator.reset()
         

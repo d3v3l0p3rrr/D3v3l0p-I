@@ -6,7 +6,6 @@ let package = Package(
     platforms: [
         .iOS(.v18),
         .macOS(.v15),
-        .visionOS(.v2)
     ],
     products: [
         .library(name: "RussianLocalizerCore", targets: ["RussianLocalizerCore"]),
@@ -18,7 +17,6 @@ let package = Package(
         .package(url: "https://github.com/pointfreeco/swift-dependencies", from: "1.4.0"),
         .package(url: "https://github.com/pointfreeco/swift-custom-dump", from: "1.3.0"),
         .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.15.0"),
-        .package(url: "https://github.com/nicklockwood/SwiftFormat", from: "0.54.0"),
     ],
     targets: [
         // Core Framework - shared by all targets
@@ -28,7 +26,9 @@ let package = Package(
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ],
             path: "Sources/RussianLocalizerCore",
-            resources: [.process("Resources")]
+            resources: [
+                .process("Resources/Info.plist")
+            ]
         ),
 
         // Main App UI
@@ -39,7 +39,7 @@ let package = Package(
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ],
             path: "Sources/UI",
-            resources: [.process("Resources")]
+            resources: []
         ),
 
         // Keyboard Extension
@@ -49,7 +49,9 @@ let package = Package(
                 "RussianLocalizerCore",
             ],
             path: "Sources/RussianLocalizerKeyboard",
-            resources: [.process("Resources")]
+            resources: [
+                .process("Resources/Info.plist")
+            ]
         ),
 
         // Safari Web Extension Native Messaging Host
@@ -58,7 +60,10 @@ let package = Package(
             dependencies: [
                 "RussianLocalizerCore",
             ],
-            path: "Sources/RussianLocalizerNativeHost"
+            path: "Sources/RussianLocalizerNativeHost",
+            resources: [
+                .process("Resources/Info.plist")
+            ]
         ),
 
         // Tests
@@ -72,7 +77,7 @@ let package = Package(
                 .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ],
             path: "Tests",
-            resources: [.process("Resources")]
+            resources: []
         ),
     ]
 )

@@ -51,28 +51,28 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
         self.permissionManager = permissionManager
         self.metalDevice = MTLCreateSystemDefaultDevice()
         self.metalContext = metalDevice.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
-        self.metalBufferPool = createMetalBufferPool()
+        self.metalBufferPool = nil // Created lazily with correct dimensions
 
-        (self.snapshots, self.continuation) = AsyncStream.makeStream()
+        (self.snapshots, self.continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
-    private func createMetalBufferPool() -> CVPixelBufferPool? {
+    private func createMetalBufferPool(width: Int, height: Int) -> CVPixelBufferPool? {
         guard let device = metalDevice else { return nil }
-        
+
         let poolAttributes: [String: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey as String: poolSize,
             kCVPixelBufferPoolMaximumBufferAgeKey as String: 30.0
         ]
-        
+
         let pixelBufferAttributes: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
             kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferWidthKey as String: 1920,
-            kCVPixelBufferHeightKey as String: 1080,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
-        
+
         var pool: CVPixelBufferPool?
         let status = CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttributes as CFDictionary, pixelBufferAttributes as CFDictionary, &pool)
         return status == kCVReturnSuccess ? pool : nil
@@ -120,16 +120,13 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
         configObserverTask?.cancel()
         configObserverTask = nil
 
-        // Clear and release latest frame
+        // Clear latest frame (ARC handles release)
         frameLock.lock()
-        if let frame = latestFrame {
-            CFRelease(frame)
-            latestFrame = nil
-        }
+        latestFrame = nil
         frameLock.unlock()
 
         continuation.finish()
-        logMetrics()
+        await logMetrics()
         logger.info("Vision OCR extractor stopped")
     }
 
@@ -140,16 +137,17 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
     public func receiveFrame(_ pixelBuffer: CVPixelBuffer, timestamp: TimeInterval = Date().timeIntervalSince1970) {
         frameLock.lock()
         defer { frameLock.unlock() }
-        
-        // Release old frame if exists
-        if let oldFrame = latestFrame {
-            CFRelease(oldFrame)
-        }
-        
-        // Retain new frame
-        CFRetain(pixelBuffer)
+
+        // ARC handles retention; just replace the reference
         latestFrame = pixelBuffer
         frameTimestamp = timestamp
+
+        // Recreate buffer pool if frame size changed
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        if metalBufferPool == nil {
+            metalBufferPool = createMetalBufferPool(width: width, height: height)
+        }
     }
 
     /// Legacy static method for Broadcast Extension compatibility
@@ -184,7 +182,14 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
 
     private func processFrame(_ pixelBuffer: CVPixelBuffer, screenBounds: CGRect, sourceApp: String?) async -> ScreenTextSnapshot? {
         let startTime = CFAbsoluteTimeGetCurrent()
-        let frameAge = startTime - frameTimestamp
+
+        // Read timestamp under lock to avoid race
+        let timestamp: TimeInterval
+        frameLock.lock()
+        timestamp = frameTimestamp
+        frameLock.unlock()
+
+        let frameAge = startTime - timestamp
 
         // Apply Metal-accelerated preprocessing if available
         let processedBuffer = await preprocessWithMetal(pixelBuffer) ?? pixelBuffer
@@ -224,7 +229,7 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
 
         // Update metrics
         let elapsed = CFAbsoluteTimeGetCurrent() - startTime
-        await metrics.record(frameTime: elapsed, elementCount: elements.count, frameAge: startTime - frameTimestamp)
+        await metrics.record(frameTime: elapsed, elementCount: elements.count, frameAge: frameAge)
 
         return snapshot
     }
@@ -279,13 +284,12 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
 
     private func captureLoop() async {
         while !Task.isCancelled && isRunning {
-            // Get latest frame (non-blocking) with proper retain/release
+            // Get latest frame (non-blocking)
             let frame: CVPixelBuffer?
             let timestamp: TimeInterval
-            
+
             frameLock.lock()
             if let pixelBuffer = latestFrame {
-                CFRetain(pixelBuffer)
                 frame = pixelBuffer
                 timestamp = frameTimestamp
                 latestFrame = nil  // Clear after taking ownership
@@ -294,12 +298,16 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
                 timestamp = 0
             }
             frameLock.unlock()
-            
+
             if let pixelBuffer = frame {
-                defer { CFRelease(pixelBuffer) }
-                
                 // Process frame
+                #if os(iOS) || os(visionOS)
                 let screenBounds = await UIScreen.main.bounds
+                #elseif os(macOS)
+                let screenBounds = await NSScreen.main?.frame ?? .zero
+                #else
+                let screenBounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+                #endif
                 let sourceApp = await getFrontmostApp()
 
                 if let snapshot = await processFrame(pixelBuffer, screenBounds: screenBounds, sourceApp: sourceApp) {
@@ -336,16 +344,33 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
     private func getFrontmostApp() async -> String? {
         // On iOS, we can't easily get frontmost app
         // Return bundle ID of current app or nil
-        Bundle.main.bundleIdentifier
+        #if os(iOS) || os(visionOS)
+        return Bundle.main.bundleIdentifier
+        #elseif os(macOS)
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        #else
+        return Bundle.main.bundleIdentifier
+        #endif
     }
 
     private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
         guard let old = old else { return true }
         if abs(new.elements.count - old.elements.count) > 3 { return true }
-        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
+        // Compare both text and quantized positions
+        let newKeys = Set(new.translatableElements.map { "\($0.originalText)-\(quantize($0.boundingBox))" })
+        let oldKeys = Set(old.translatableElements.map { "\($0.originalText)-\(quantize($0.boundingBox))" })
+        return newKeys != oldKeys
     }
 
-    private func logMetrics() {
+    private func quantize(_ rect: CGRect) -> String {
+        let qx = Int(rect.origin.x / 10) * 10
+        let qy = Int(rect.origin.y / 10) * 10
+        let qw = Int(rect.width / 10) * 10
+        let qh = Int(rect.height / 10) * 10
+        return "\(qx),\(qy),\(qw),\(qh)"
+    }
+
+    private func logMetrics() async {
         let m = await metrics.snapshot()
         logger.info("OCR Metrics: frames=\(m.frameCount) avg=\(String(format: "%.1f", m.avgFrameTime * 1000))ms elements=\(m.totalElements) fps=\(String(format: "%.1f", m.avgFPS))")
     }
@@ -410,7 +435,7 @@ private actor OCRMetrics {
     private var totalFrameTime: TimeInterval = 0
     private var totalElements = 0
     private var startTime = Date()
-    
+
     // Frame age tracking
     private var frameAges: [TimeInterval] = []
     private let maxFrameAges = 100
@@ -419,7 +444,7 @@ private actor OCRMetrics {
         frameCount += 1
         totalFrameTime += frameTime
         totalElements += elementCount
-        
+
         // Track frame age
         frameAges.append(frameAge)
         if frameAges.count > maxFrameAges {
@@ -431,7 +456,7 @@ private actor OCRMetrics {
         let elapsed = Date().timeIntervalSince(startTime)
         let avgFrameAge = frameAges.isEmpty ? 0 : frameAges.reduce(0, +) / Double(frameAges.count)
         let maxFrameAge = frameAges.max() ?? 0
-        
+
         return MetricsSnapshot(
             frameCount: frameCount,
             avgFrameTime: frameCount > 0 ? totalFrameTime / Double(frameCount) : 0,
@@ -450,13 +475,4 @@ private actor OCRMetrics {
         let avgFrameAge: TimeInterval
         let maxFrameAge: TimeInterval
     }
-}
-
-// MARK: - OCRConfig & Types
-
-private struct MetricsSnapshot: Sendable {
-    let frameCount: Int
-    let avgFrameTime: TimeInterval
-    let totalElements: Int
-    let avgFPS: Double
 }

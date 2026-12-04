@@ -136,6 +136,10 @@ struct StatusResponse: Codable {
     let uptime: UInt64
 }
 
+// MARK: - Signal-safe shutdown flag
+
+nonisolated(unsafe) private var gShutdownRequested: sig_atomic_t = 0
+
 // MARK: - Native Messaging Host
 
 final class NativeMessagingHost {
@@ -159,9 +163,6 @@ final class NativeMessagingHost {
 
     // Progress tracking
     private var progressStreams: [String: AsyncStream<ProgressPayload>.Continuation] = [:]
-
-    // Signal-safe shutdown flag
-    private var shutdownRequested = false
 
     init() {
         self.translator = OnDeviceTranslator(maxConcurrentTranslations: 4)
@@ -189,12 +190,12 @@ final class NativeMessagingHost {
     // MARK: - Signal Handling
 
     private func setupSignalHandlers() {
-        // Use a simple flag instead of capturing self in signal handler
+        // Use a global flag instead of capturing self in signal handler
         signal(SIGTERM) { _ in
-            shutdownRequested = true
+            gShutdownRequested = 1
         }
         signal(SIGINT) { _ in
-            shutdownRequested = true
+            gShutdownRequested = 1
         }
     }
 
@@ -262,17 +263,21 @@ final class NativeMessagingHost {
     // MARK: - Message Reading
 
     private func readLoop() async {
-        while isRunning && !shutdownRequested {
+        while isRunning && gShutdownRequested == 0 {
             do {
                 let message = try await readMessage()
                 await handleMessage(message)
             } catch {
-                if isRunning && !shutdownRequested {
+                if isRunning && gShutdownRequested == 0 {
                     logger.error("Read error: \(error.localizedDescription)")
                     // Brief pause before retry
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
+        }
+
+        if gShutdownRequested != 0 {
+            await shutdown()
         }
     }
 
@@ -301,28 +306,25 @@ final class NativeMessagingHost {
         return message
     }
 
+    /// Read exactly `count` bytes from stdin using async bytes iteration
+    /// This works without a RunLoop, unlike readInBackgroundAndNotify
     private func readExact(count: Int) async throws -> Data {
         var buffer = Data()
         buffer.reserveCapacity(count)
 
-        while buffer.count < count && isRunning {
-            let remaining = count - buffer.count
-            let data = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                standardInput.readInBackgroundAndNotify(forModes: [.default]) { notification in
-                    guard let data = notification.userInfo?[NSFileHandleNotificationDataItem] as? Data else {
-                        continuation.resume(throwing: NativeMessagingError.readFailed)
-                        return
-                    }
-                    continuation.resume(returning: data)
-                }
+        // Use async bytes iteration which works in async context without RunLoop
+        for try await byte in standardInput.bytes {
+            buffer.append(byte)
+            if buffer.count >= count {
+                break
             }
-            if data.isEmpty {
-                throw NativeMessagingError.connectionClosed
-            }
-            buffer.append(data)
         }
 
-        return buffer
+        if buffer.count < count {
+            throw NativeMessagingError.connectionClosed
+        }
+
+        return buffer.prefix(count)
     }
 
     // MARK: - Message Handling
@@ -472,7 +474,7 @@ final class NativeMessagingHost {
     }
 
     private func handleGetStatus(_ message: NativeMessage) async {
-        let cacheStats = translator.cacheStatistics()
+        let cacheStats = await translator.cacheStatistics()
         let uptime = UInt64(Date().timeIntervalSince(startTime))
 
         let response = NativeMessage(
@@ -529,7 +531,7 @@ final class NativeMessagingHost {
         let fullMessage = lengthData + jsonData
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            standardOutput.write(fullMessage) {
+            standardOutput.write(contentsOf: fullMessage) {
                 continuation.resume()
             }
         }
@@ -609,21 +611,5 @@ struct NativeHostMain {
         // Configure logging
         let host = NativeMessagingHost()
         await host.run()
-    }
-}
-
-// MARK: - FileHandle Async Extensions
-
-extension FileHandle {
-    func readInBackgroundAndNotify(forModes modes: [RunLoop.Mode], completion: @escaping (Notification) -> Void) {
-        let observer = NotificationCenter.default.addObserver(
-            forName: FileHandle.readCompletionNotification,
-            object: self,
-            queue: nil
-        ) { notification in
-            completion(notification)
-        }
-
-        self.readInBackgroundAndNotify()
     }
 }

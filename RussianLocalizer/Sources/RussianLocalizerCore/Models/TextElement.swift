@@ -1,5 +1,8 @@
 import Foundation
 import CoreGraphics
+#if os(macOS)
+import ApplicationServices
+#endif
 
 /// Source of the extracted text element
 public enum TextSource: Hashable, Sendable {
@@ -46,10 +49,7 @@ public struct AXUIElementWrapper: Hashable, Sendable {
     public func hash(into hasher: inout Hasher) {
         #if os(macOS)
         if let element = element {
-            var ptr: UnsafeMutableRawPointer?
-            AXUIElementGetTypeID()
-            // Use pointer address for hashing
-            withUnsafePointer(to: element) { hasher.combine($0) }
+            hasher.combine(CFHash(element))
         } else {
             hasher.combine("nil")
         }
@@ -135,7 +135,7 @@ public struct TextElement: Identifiable, Hashable, Sendable {
 }
 
 /// Snapshot of screen text at a point in time
-public struct ScreenTextSnapshot: Sendable {
+public struct ScreenTextSnapshot: Sendable, Equatable {
     public let elements: [TextElement]
     public let screenBounds: CGRect
     public let timestamp: Date

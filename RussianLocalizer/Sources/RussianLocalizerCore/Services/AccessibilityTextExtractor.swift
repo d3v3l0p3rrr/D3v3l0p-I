@@ -4,7 +4,7 @@ import os.log
 
 /// Production-ready Accessibility Text Extractor for iOS 18+
 /// Uses multiple sources: own app UI, clipboard, keyboard extension, share extension
-/// Leverages Darwin notifications for cross-process communication
+/// Leverages Darwin notifications for cross-process signaling (payload via App Groups)
 public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendable {
     public let snapshots: AsyncStream<ScreenTextSnapshot>
     private let continuation: AsyncStream<ScreenTextSnapshot>.Continuation
@@ -32,7 +32,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     private var cacheAccessOrder: [String] = []
     private let maxCacheEntries = 500
     private let cacheTTL: TimeInterval = 300 // 5 minutes
-    
+
     private struct CacheEntry {
         let element: TextElement
         let timestamp: Date
@@ -54,7 +54,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         self.configurationStore = configurationStore
         self.permissionManager = permissionManager
 
-        (self.snapshots, self.continuation) = AsyncStream.makeStream()
+        (self.snapshots, self.continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
     public func start() async throws {
@@ -118,9 +118,9 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             // Adaptive scan interval logic
             if currentConfig.performanceMode.isAdaptive {
                 if hadChanges {
-                    // Content changed - scan faster
+                    // Content changed - scan faster (MIN not MAX)
                     consecutiveNoChanges = 0
-                    currentScanInterval = max(currentConfig.performanceMode.scanInterval, 0.2)
+                    currentScanInterval = min(currentConfig.performanceMode.scanInterval, 0.2)
                 } else {
                     // No changes - gradually slow down
                     consecutiveNoChanges += 1
@@ -160,20 +160,20 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         let appElements = await scanOwnAppUI()
         newElements.append(contentsOf: appElements)
 
-        // 3. Keyboard extension shared text
+        // 3. Keyboard extension shared text (via App Group)
         if let keyboardText = getSharedTextFromKeyboard(),
            keyboardText != lastKeyboardText {
             lastKeyboardText = keyboardText
             lastKeyboardChange = Date().timeIntervalSince1970
-            newElements.append(makeElement(text: keyboardText, source: .keyboard))
+            newElements.append(makeElement(text: keyboardText, source: .keyboardExtension))
         }
 
-        // 4. Share extension incoming (via Darwin notification)
+        // 4. Share extension incoming (via Darwin notification - payload in App Group)
         // Handled in observeDarwinNotifications()
 
         guard !newElements.isEmpty else { return false }
 
-        // Deduplicate by text content
+        // Deduplicate by text content + quantized position
         let uniqueElements = deduplicate(newElements)
 
         let screenBounds = UIScreen.main.bounds
@@ -249,8 +249,6 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             return button.title(for: .normal)?.isEmpty == false ? button.title(for: .normal) : nil
         case let searchBar as UISearchBar:
             return searchBar.text?.isEmpty == false ? searchBar.text : nil
-        case let textView as UITextView where textView is UITextField:
-            return (textView as? UITextField)?.text?.isEmpty == false ? (textView as? UITextField)?.text : nil
         default:
             // Check accessibility label for other views
             if let label = view.accessibilityLabel, !label.isEmpty {
@@ -269,23 +267,30 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     // MARK: - Keyboard Extension Integration
 
     private func getSharedTextFromKeyboard() -> String? {
-        let sharedDefaults = UserDefaults(suiteName: "group.com.russianlocalizer")
+        // Use the correct App Group for keyboard communication
+        let sharedDefaults = UserDefaults(suiteName: ConfigurationStoreImpl.keyboardAppGroup)
         return sharedDefaults?.string(forKey: "keyboardSharedText")
     }
 
-    // MARK: - Darwin Notifications (Cross-process)
+    // MARK: - Darwin Notifications (Cross-process signaling only)
 
     private func observeDarwinNotifications() async {
-        for await notification in DarwinNotificationCenter.stream(for: .translationRequested) {
-            if let text = notification?["text"] as? String {
+        // Darwin notifications don't carry payload - read from App Group instead
+        for await _ in DarwinNotificationCenter.stream(for: .translationRequested) {
+            // Read actual text from App Group (written by share extension)
+            if let sharedDefaults = UserDefaults(suiteName: ConfigurationStoreImpl.configAppGroup),
+               let text = sharedDefaults.string(forKey: "shareExtensionText"),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    _ = continuation.yield(ScreenTextSnapshot(
-                        elements: [makeElement(text: trimmed, source: .shareExtension)],
-                        screenBounds: UIScreen.main.bounds,
-                        sourceApp: notification?["sourceApp"] as? String
-                    ))
-                }
+                _ = continuation.yield(ScreenTextSnapshot(
+                    elements: [makeElement(text: trimmed, source: .keyboardExtension)],
+                    screenBounds: UIScreen.main.bounds,
+                    sourceApp: sharedDefaults.string(forKey: "shareExtensionSourceApp")
+                ))
+
+                // Clear after reading
+                sharedDefaults.removeObject(forKey: "shareExtensionText")
             }
         }
     }
@@ -321,10 +326,8 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     }
 
     @objc private func appDidBecomeActive() {
-        logger.debug("App became active - refreshing clipboard baseline")
-        Task {
-            lastClipboardContent = await getClipboardText() ?? ""
-        }
+        logger.debug("App became active - NOT resetting clipboard baseline")
+        // DO NOT reset clipboard baseline here - would swallow text copied in other apps
     }
 
     // MARK: - Helpers
@@ -332,7 +335,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     private func makeElement(text: String, source: TextElement.Source) -> TextElement {
         let sourceKey = sourceDescription(source)
         let cacheKey = "\(sourceKey)-\(text.stableHash)"
-        
+
         // Check cache with TTL
         if let cached = elementCache[cacheKey],
            Date().timeIntervalSince(cached.timestamp) < cacheTTL {
@@ -351,7 +354,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
 
         // Evict expired entries
         evictExpiredEntries()
-        
+
         // Evict LRU if at capacity
         if elementCache.count >= maxCacheEntries {
             evictLRU()
@@ -361,7 +364,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         cacheAccessOrder.append(cacheKey)
         return element
     }
-    
+
     private func evictExpiredEntries() {
         let now = Date()
         let expiredKeys = elementCache.compactMap { (key, entry) in
@@ -372,7 +375,7 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             cacheAccessOrder.removeAll { $0 == key }
         }
     }
-    
+
     private func evictLRU() {
         guard let oldestKey = cacheAccessOrder.first else { return }
         elementCache.removeValue(forKey: oldestKey)
@@ -389,19 +392,31 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         }
     }
 
+    /// Deduplicate by text + quantized bounding box (not just lowercased text)
     private func deduplicate(_ elements: [TextElement]) -> [TextElement] {
         var seen = Set<String>()
         return elements.filter { element in
-            let key = element.originalText.lowercased()
+            let key = "\(element.originalText.lowercased())-\(quantize(element.boundingBox))"
             if seen.contains(key) { return false }
             seen.insert(key)
             return true
         }
     }
 
+    private func quantize(_ rect: CGRect) -> String {
+        let qx = Int(rect.origin.x / 10) * 10
+        let qy = Int(rect.origin.y / 10) * 10
+        let qw = Int(rect.width / 10) * 10
+        let qh = Int(rect.height / 10) * 10
+        return "\(qx),\(qy),\(qw),\(qh)"
+    }
+
+    /// Compare both text and quantized positions
     private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
         guard let old = old else { return true }
         if abs(new.elements.count - old.elements.count) > 3 { return true }
-        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
+        let newKeys = Set(new.translatableElements.map { "\($0.originalText.lowercased())-\(quantize($0.boundingBox))" })
+        let oldKeys = Set(old.translatableElements.map { "\($0.originalText.lowercased())-\(quantize($0.boundingBox))" })
+        return newKeys != oldKeys
     }
 }

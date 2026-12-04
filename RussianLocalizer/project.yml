@@ -1,0 +1,333 @@
+name: RussianLocalizer
+options:
+  bundleIdPrefix: com.russianlocalizer
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+    visionOS: "2.0"
+  minimumXcodeGenVersion: 2.38.0
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  indentWidth: 2
+  tabWidth: 2
+  usesTabs: false
+  renderOptions:
+    preserveTargets: true
+    preserveBuildConfigurations: true
+    preserveGroups: true
+  settings:
+    base:
+      SWIFT_VERSION: "6.0"
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_EMIT_LOC_STRINGS: YES
+      SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+      CLANG_ANALYZER_NONNULL: YES
+      CLANG_WARN_INFINITE_RECURSION: YES
+      CLANG_WARN_UNGUARDED_AVAILABILITY: YES_AGGRESSIVE
+      GCC_WARN_UNINITIALIZED_AUTOS: YES_AGGRESSIVE
+      CODE_SIGN_STYLE: Automatic
+      PRODUCT_BUNDLE_IDENTIFIER_PREFIX: com.russianlocalizer
+      APP_GROUP_IDENTIFIER: group.com.russianlocalizer
+    configs:
+      Debug:
+        GCC_OPTIMIZATION_LEVEL: 0
+        SWIFT_OPTIMIZATION_LEVEL: -Onone
+        DEBUG_INFORMATION_FORMAT: dwarf
+        MTL_ENABLE_DEBUG_INFO: INCLUDE_SOURCE
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - DEBUG=1
+          - $(inherited)
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+        ENABLE_TESTING_SEARCH_PATHS: YES
+        ONLY_ACTIVE_ARCH: YES
+        COPY_PHASE_STRIP: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+      Release:
+        GCC_OPTIMIZATION_LEVEL: s
+        SWIFT_OPTIMIZATION_LEVEL: -O
+        DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+        MTL_ENABLE_DEBUG_INFO: NO
+        COPY_PHASE_STRIP: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+targets:
+  RussianLocalizer:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/UI
+    resources:
+      - path: Resources/Info.plist
+    entitlements: Resources/RussianLocalizer.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.app
+        PRODUCT_MODULE_NAME: RussianLocalizer
+        INFOPLIST_FILE: Resources/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: 18.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: YES
+        ENABLE_PREVIEWS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - target: RussianLocalizerCore
+      - target: RussianLocalizerKeyboard
+      - target: RussianLocalizerSafari
+    scheme:
+      testTargets:
+        - RussianLocalizerTests
+      gatherCoverageData: true
+
+  RussianLocalizerCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/RussianLocalizerCore
+    resources:
+      - path: Sources/RussianLocalizerCore/Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.core
+        PRODUCT_MODULE_NAME: RussianLocalizerCore
+        INFOPLIST_FILE: Sources/RussianLocalizerCore/Resources/Info.plist
+        DEFINES_MODULE: YES
+        DYLIB_COMPATIBILITY_VERSION: 1
+        DYLIB_CURRENT_VERSION: 1
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        INSTALL_PATH: "$(LOCAL_LIBRARY_DIR)/Frameworks"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        MACH_O_TYPE: mh_dylib
+        MODULEMAP_FILE: Sources/RussianLocalizerCore/RussianLocalizerCore.modulemap
+        PUBLIC_HEADERS_FOLDER_PATH: Headers
+        SKIP_INSTALL: YES
+        SUPPORTED_PLATFORMS: "iOS macOS visionOS"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+    scheme:
+      gatherCoverageData: true
+
+  RussianLocalizerKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/RussianLocalizerKeyboard
+    resources:
+      - path: Sources/RussianLocalizerKeyboard/Resources/Info.plist
+    entitlements: Sources/RussianLocalizerKeyboard/Resources/Keyboard.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.app.keyboard
+        PRODUCT_MODULE_NAME: RussianLocalizerKeyboard
+        INFOPLIST_FILE: Sources/RussianLocalizerKeyboard/Resources/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: 18.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_OBJC_INTERFACE_HEADER_NAME: "RussianLocalizerKeyboard-Swift.h"
+    dependencies:
+      - target: RussianLocalizerCore
+    scheme:
+      gatherCoverageData: true
+
+  RussianLocalizerSafari:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/RussianLocalizerSafari
+    resources:
+      - path: Sources/RussianLocalizerSafari/Resources/Info.plist
+    entitlements: Sources/RussianLocalizerSafari/Resources/SafariExtension.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.app.safari
+        PRODUCT_MODULE_NAME: RussianLocalizerSafari
+        INFOPLIST_FILE: Sources/RussianLocalizerSafari/Resources/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: 18.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - target: RussianLocalizerCore
+    scheme:
+      gatherCoverageData: true
+
+  RussianLocalizerNativeHost:
+    type: command-line-tool
+    platform: macOS
+    sources:
+      - path: Sources/RussianLocalizerNativeHost
+    resources:
+      - path: Sources/RussianLocalizerNativeHost/Resources/Info.plist
+    entitlements: Sources/RussianLocalizerNativeHost/Resources/NativeHost.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.nativehost
+        PRODUCT_MODULE_NAME: RussianLocalizerNativeHost
+        INFOPLIST_FILE: Sources/RussianLocalizerNativeHost/Resources/Info.plist
+        MACOS_DEPLOYMENT_TARGET: 15.0
+        SDKROOT: macosx
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - target: RussianLocalizerCore
+    scheme:
+      gatherCoverageData: true
+
+  RussianLocalizerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    resources: []
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.tests
+        PRODUCT_MODULE_NAME: RussianLocalizerTests
+        IPHONEOS_DEPLOYMENT_TARGET: 18.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/RussianLocalizer.app/RussianLocalizer"
+        TEST_TARGET_NAME: RussianLocalizer
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - target: RussianLocalizerCore
+      - target: RussianLocalizerUI
+      - target: RussianLocalizerKeyboard
+    scheme:
+      gatherCoverageData: true
+
+  RussianLocalizerUI:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/UI
+    resources:
+      - path: Sources/UI/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.russianlocalizer.ui
+        PRODUCT_MODULE_NAME: RussianLocalizerUI
+        DEFINES_MODULE: YES
+        DYLIB_COMPATIBILITY_VERSION: 1
+        DYLIB_CURRENT_VERSION: 1
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        INSTALL_PATH: "$(LOCAL_LIBRARY_DIR)/Frameworks"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+        MACH_O_TYPE: mh_dylib
+        SKIP_INSTALL: YES
+        SUPPORTED_PLATFORMS: "iOS macOS visionOS"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - target: RussianLocalizerCore
+    scheme:
+      gatherCoverageData: true
+
+configs:
+  Debug: Debug.xcconfig
+  Release: Release.xcconfig
+
+schemes:
+  RussianLocalizer:
+    build:
+      targets:
+        RussianLocalizer: all
+        RussianLocalizerCore: all
+        RussianLocalizerKeyboard: all
+        RussianLocalizerSafari: all
+        RussianLocalizerNativeHost: all
+        RussianLocalizerUI: all
+        RussianLocalizerTests: testing
+    test:
+      targets:
+        - RussianLocalizerTests
+    run:
+      config: Debug
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+    profile:
+      config: Release
+
+  RussianLocalizerCore:
+    build:
+      targets:
+        RussianLocalizerCore: all
+    test:
+      targets:
+        - RussianLocalizerTests
+    run:
+      config: Debug
+
+  RussianLocalizerKeyboard:
+    build:
+      targets:
+        RussianLocalizerKeyboard: all
+        RussianLocalizerCore: all
+    run:
+      config: Debug
+
+  RussianLocalizerSafari:
+    build:
+      targets:
+        RussianLocalizerSafari: all
+        RussianLocalizerCore: all
+    run:
+      config: Debug
+
+  RussianLocalizerNativeHost:
+    build:
+      targets:
+        RussianLocalizerNativeHost: all
+        RussianLocalizerCore: all
+    run:
+      config: Debug
+
+  RussianLocalizerUI:
+    build:
+      targets:
+        RussianLocalizerUI: all
+        RussianLocalizerCore: all
+    run:
+      config: Debug
+
+  RussianLocalizerTests:
+    build:
+      targets:
+        RussianLocalizerTests: all
+        RussianLocalizerCore: all
+        RussianLocalizerUI: all
+        RussianLocalizerKeyboard: all
+    test:
+      targets:
+        - RussianLocalizerTests
+    run:
+      config: Debug

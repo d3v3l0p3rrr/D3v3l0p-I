@@ -1,2 +1,47 @@
+# Xcode
+DerivedData/
+*.xcworkspace
+xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Build
+build/
+*.app
+*.dSYM
+*.ipa
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# CocoaPods
+Pods/
+
+# Carthage
+Carthage/Build/
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test results
+*.xcresult
+
+# Logs
+*.log
+
+# Node modules (if any)
 node_modules/
-package*.json
+package-lock.json
+yarn.lock
+
+# Temporary files
+*.tmp
+*.temp

@@ -1,25 +1,20 @@
 name: "RussianLocalizer CodeQL Config"
 
-# Disable default queries and use custom ones
+# Disable default queries and use only security-extended and security-and-quality
 disable-default-queries: false
 
 queries:
-  - uses: security-and-quality
   - uses: security-extended
-
-paths:
-  - Sources
-  - Tests
+  - uses: security-and-quality
 
 paths-ignore:
-  - Resources
-  - RussianLocalizer.xcodeproj
-  - .build
-  - .swiftpm
+  - Tests/
+  - .build/
+  - .swiftpm/
+  - Resources/
+  - RussianLocalizer.xcodeproj/
+  - "*.generated.swift"
 
-# Swift-specific configuration
-language: swift
-
-# Custom query packs (if any)
-packs:
-  - githubsecuritylab/codeql-swift-queries:latest
+# Exclude test files from analysis
+paths:
+  - Sources/

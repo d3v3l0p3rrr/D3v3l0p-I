@@ -4,32 +4,32 @@ import os.log
 
 /// Production-ready overlay controller with SwiftUI state management
 /// Zero-recreation updates, smooth animations, touch forwarding
-public final class OverlayControllerImpl: OverlayController, @unchecked Sendable {
+@MainActor
+public final class OverlayControllerImpl: OverlayController {
     private let logger = Logger(subsystem: "com.russianlocalizer", category: "OverlayController")
 
     // State holder - SwiftUI will observe changes
-    @MainActor
     private final class OverlayState: ObservableObject {
         @Published var elements: [TextElement] = []
         @Published var bounds: CGRect = .zero
         @Published var style: OverlayStyle = .inline
         @Published var isVisible = false
-        
+
         // Centralized tooltip state
         @Published var visibleTooltipID: UUID?
         private var tooltipTimer: Task<Void, Never>?
-        
+
         func showTooltip(for elementID: UUID) {
             visibleTooltipID = elementID
             scheduleHide()
         }
-        
+
         func hideTooltip() {
             visibleTooltipID = nil
             tooltipTimer?.cancel()
             tooltipTimer = nil
         }
-        
+
         private func scheduleHide() {
             tooltipTimer?.cancel()
             tooltipTimer = Task {
@@ -50,36 +50,27 @@ public final class OverlayControllerImpl: OverlayController, @unchecked Sendable
     // MARK: - OverlayController Protocol
 
     public func showTranslations(_ elements: [TextElement], in bounds: CGRect) {
-        Task { @MainActor in
-            state.elements = elements
-            state.bounds = bounds
-            state.isVisible = true
-            presentOverlay()
-        }
+        state.elements = elements
+        state.bounds = bounds
+        state.isVisible = true
+        presentOverlay()
     }
 
     public func updateTranslations(_ elements: [TextElement]) {
-        Task { @MainActor in
-            state.elements = elements
-        }
+        state.elements = elements
     }
 
     public func hideAll() {
-        Task { @MainActor in
-            state.isVisible = false
-            dismissOverlay()
-        }
+        state.isVisible = false
+        dismissOverlay()
     }
 
     public func setStyle(_ style: OverlayStyle) {
-        Task { @MainActor in
-            state.style = style
-        }
+        state.style = style
     }
 
     // MARK: - Window Management
 
-    @MainActor
     private func presentOverlay() {
         guard window == nil else { return }
         createWindow()
@@ -91,14 +82,12 @@ public final class OverlayControllerImpl: OverlayController, @unchecked Sendable
         window?.isHidden = false
     }
 
-    @MainActor
     private func dismissOverlay() {
         window?.isHidden = true
         window = nil
         hostingController = nil
     }
 
-    @MainActor
     private func createWindow() {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -107,12 +96,21 @@ public final class OverlayControllerImpl: OverlayController, @unchecked Sendable
             return
         }
 
-        let newWindow = UIWindow(windowScene: scene)
+        let newWindow = PassthroughWindow(windowScene: scene)
         newWindow.windowLevel = .alert + 100 // Above system alerts
         newWindow.backgroundColor = .clear
-        newWindow.isUserInteractionEnabled = false // Touch forwarding
         newWindow.frame = scene.coordinateSpace.bounds
         window = newWindow
+    }
+}
+
+/// Window that forwards touches to underlying views except for overlay content
+private final class PassthroughWindow: UIWindow {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hitView = super.hitTest(point, with: event)
+        // Forward touches that would hit the root view (transparent background)
+        // but allow touches on actual overlay content (tooltips, sidebar, etc.)
+        return hitView === rootViewController?.view ? nil : hitView
     }
 }
 
@@ -243,7 +241,6 @@ private struct TooltipHitArea: View {
                         .zIndex(1)
                 }
             }
-        }
     }
 }
 

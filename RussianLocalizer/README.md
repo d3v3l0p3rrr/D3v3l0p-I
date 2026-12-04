@@ -1,11 +1,10 @@
-# RussianLocalizer — Системный переводчик для iOS/macOS
+# RussianLocalizer — Системный переводчик для iOS
 
 Полностью локальный, приватный системный переводчик. Весь текст на экране — на русском. Мгновенно. Невидимо для глаза.
 
 [![iOS](https://img.shields.io/badge/iOS-18.0%2B-blue.svg)](https://developer.apple.com/ios/)
-[![macOS](https://img.shields.io/badge/macOS-15.0%2B-blue.svg)](https://developer.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0-orange.svg)](https://swift.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSES.md)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Privacy](https://img.shields.io/badge/Privacy-First-purple.svg)](PRIVACY_POLICY.md)
 
 ---
@@ -14,12 +13,11 @@
 
 | Возможность | Описание |
 |-------------|----------|
-| **Универсальное покрытие** | Telegram, WhatsApp, Safari, Chrome, игры, системные меню — везде, где есть текст |
-| **Два движка извлечения** | Accessibility API (основной) + Vision OCR (fallback для игр/веб-вью) |
+| **Универсальное покрытие** | Safari, системные меню, приложения с доступом к Accessibility |
+| **Два движка извлечения** | Accessibility API (основной) + Vision OCR (fallback для веб-вью) |
 | **On-device перевод** | Apple Translation Framework — никакие данные не покидают устройство |
-| **Мгновенно** | <100мс задержки, 60fps оверлеи, без мерцаний |
 | **4 стиля наложения** | Inline, Tooltip, Sidebar, Minimal |
-| **Приватность first** | Zero network, zero telemetry, zero cloud |
+| **Приватность first** | Zero network (текст не покидает устройство), zero telemetry, zero cloud |
 
 ---
 
@@ -39,54 +37,56 @@
 │              ┌─────────────────┐                            │
 │              │ OnDeviceTranslator │  (Apple Translation)   │
 │              │  - Session pooling                             │
-│              │  - LRU cache (2000 entries)                    │
+│              │  - LRU cache (2000 entries, 2MB)               │
 │              │  - Concurrent batch (4)                        │
 │              │  - Progress streaming                          │
 │              └────────┬──────────┘                            │
 │                       ▼                                      │
 │              ┌─────────────────┐                            │
-│              │ OverlayController │  (SwiftUI, Metal)       │
+│              │ OverlayController │  (SwiftUI, Passthrough) │
 │              │  - 4 styles: inline/tooltip/sidebar/minimal  │
-│              │  - 60fps, touch forwarding                    │
+│              │  - Touch forwarding for interactive modes    │
 │              └─────────────────┘                            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### Таргеты (5 в одном Xcode проекте)
+### Таргеты (6 в одном Xcode проекте)
 
 | Таргет | Назначение |
 |--------|------------|
-| `RussianLocalizer` | Main App (SwiftUI, SwiftData) |
-| `RussianLocalizerCore` | Shared Framework (iOS/macOS/visionOS) |
-| `RussianLocalizerKeyboard` | Keyboard Extension (system-wide) |
+| `RussianLocalizer` | Main App (SwiftUI) |
+| `RussianLocalizerCore` | Shared Framework (iOS/macOS) |
+| `RussianLocalizerKeyboard` | Keyboard Extension (system-wide input) |
 | `RussianLocalizerSafari` | Safari Web Extension (Manifest V3) |
-| `RussianLocalizerNativeHost` | Native Messaging Host (CLI) |
+| `RussianLocalizerNativeHost` | Native Messaging Host (CLI, macOS) |
+| `RussianLocalizerUI` | UI Framework |
 
 ---
 
-## ⚙️ Настройки (6 опций)
+## ⚙️ Настройки
 
 ```swift
 struct LocalizerConfiguration {
-    var isEnabled: Bool = true                    // Главный тумблер
-    var targetLanguage: TargetLanguage = .russian // 8 языков
-    var translationMode: TranslationMode = .auto  // auto / demand / hybrid
-    var overlayStyle: OverlayStyle = .inline      // 4 стиля
-    var performanceMode: PerformanceMode = .balanced // power / balanced / quality
-    var excludedApps: Set<String> = []            // Bundle ID исключений
-    var minConfidence: Float = 0.7                // Порог OCR
-    var translationDelay: TimeInterval = 0.3      // Дебаунс
+    var isEnabled: Bool = true                     // Главный тумблер
+    var targetLanguage: TargetLanguage = .russian  // 36 языков
+    var translationMode: TranslationMode = .automatic // automatic / onDemand / hybrid
+    var overlayStyle: OverlayStyle = .inline       // 4 стиля
+    var performanceMode: PerformanceMode = .balanced // powerSave / balanced / quality / adaptive
+    var excludedApps: Set<String> = []             // Bundle ID исключений
+    var minConfidence: Float = 0.7                 // Порог OCR
+    var translationDelay: TimeInterval = 0.3       // Дебаунс
+    var enableClipboardMonitoring: Bool = false    // Опциональный мониторинг буфера
 }
 ```
 
-### Языки
-🇷🇺 Русский · 🇺🇸 English · 🇪🇸 Español · 🇫🇷 Français · 🇩🇪 Deutsch · 🇨🇳 中文 · 🇯🇵 日本語 · 🇰🇷 한국어
+### Языки (36)
+🇷🇺 Русский · 🇺🇸 English · 🇪🇸 Español · 🇫🇷 Français · 🇩🇪 Deutsch · 🇨🇳 中文 · 🇯🇵 日本語 · 🇰🇷 한국어 · 🇸🇦 العربية · 🇮🇳 हिन्दी · 🇹🇭 ไทย · 🇮🇩 Bahasa Indonesia · 🇲🇾 Bahasa Melayu · 🇹🇷 Türkçe · 🇵🇱 Polski · 🇳🇱 Nederlands · 🇸🇪 Svenska · 🇳🇴 Norsk · 🇩🇰 Dansk · 🇫🇮 Suomi · 🇨🇿 Čeština · 🇭🇺 Magyar · 🇬🇷 Ελληνικά · 🇮🇱 עברית · 🇺🇦 Українська · 🇷🇴 Română · 🇧🇬 Български · 🇭🇷 Hrvatski · 🇸🇰 Slovenčina · 🇸🇮 Slovenščina · 🇪🇪 Eesti · 🇱🇻 Latviešu · 🇱🇹 Lietuvių
 
 ### Режимы перевода
 | Режим | Иконка | Описание |
 |-------|--------|----------|
-| `auto` | 🪄 | Переводит всё сразу, постоянно |
-| `demand` | 👆 | Переводит по тапу/жесту |
+| `automatic` | 🪄 | Переводит всё сразу, постоянно |
+| `onDemand` | 👆 | Переводит по тапу/жесту |
 | `hybrid` | 📱 | Авто для веба, тап для приложений |
 
 ### Стили наложения
@@ -95,283 +95,81 @@ struct LocalizerConfiguration {
 | `inline` | Текст заменяется на месте | Чтение статей, чатов |
 | `tooltip` | Перевод при наведении/долгом тапе | Изучение языка |
 | `sidebar` | Панель сбоку | Работа с документами |
-| `minimal` | Иконка 💬, тап — развернуть | Минимализм, игры |
+| `minimal` | Иконка 💬, тап — развернуть | Минимализм |
 
 ### Производительность
-| Режим | Интервал | OCR Level | Батарея |
-|-------|----------|-----------|---------|
-| `powerSave` | 2.0с | fast (v1) | 🟢🟢🟢 |
-| `balanced` | 0.5с | fast (v2) | 🟢🟢⚪ |
-| `quality` | 0.2с | accurate (v3) | 🟢⚪⚪ |
+| Режим | Интервал сканирования | OCR Level | Ревизия |
+|-------|----------------------|-----------|---------|
+| `powerSave` | 2.0s | .fast | Revision 3 |
+| `balanced` | 0.5s | .fast | Revision 3 |
+| `quality` | 0.2s | .accurate | Revision 3 |
+| `adaptive` | 0.5s (base) | .fast | Revision 3 |
+
+> **Важно**: "Zero network" означает, что текст не покидает устройство. Модели Apple Translation скачиваются по сети при первом использовании.
 
 ---
 
 ## 🚀 Быстрый старт
 
-### Xcode (рекомендуется)
+### Требования
+- Xcode 16.0+
+- iOS 18.0+ / macOS 15.0+
+- Swift 6.0
 
-```bash
-# 1. Клонируйте
-git clone https://github.com/russianlocalizer/RussianLocalizer.git
-cd RussianLocalizer
-
-# 2. Откройте
-open RussianLocalizer.xcodeproj
-
-# 3. Настройте Signing & Capabilities для ВСЕХ 5 таргетов:
-#    - Team: ваш Apple Developer Team
-#    - App Groups: group.com.russianlocalizer
-#    - Background Modes → Processing
-
-# 4. Запустите на УСТРОЙСТВЕ (Cmd+R)
-#    Симулятор НЕ поддерживает Screen Recording / Extensions
+### Установка через Swift Package Manager
+```swift
+dependencies: [
+    .package(url: "https://github.com/your-org/RussianLocalizer.git", from: "1.0.0")
+]
 ```
 
-### Swift Package Manager
-
+### Сборка
 ```bash
-# Сборка релиза
-swift build -c release
+# Используя Xcode
+xcodebuild -project RussianLocalizer.xcodeproj -scheme RussianLocalizer -configuration Debug
 
-# Тесты
-swift test
-
-# Форматирование
-swift format --in-place --recursive .
-```
-
-### xcodebuild (CI/CD)
-
-```bash
-# Debug
-xcodebuild -scheme RussianLocalizer -configuration Debug \
-  -destination 'platform=iOS,name=iPhone 16' build
-
-# Release Archive
-xcodebuild -scheme RussianLocalizer -configuration Release \
-  -archivePath build/RussianLocalizer.xcarchive \
-  -destination 'generic/platform=iOS' archive
-
-# Export IPA
-xcodebuild -exportArchive \
-  -archivePath build/RussianLocalizer.xcarchive \
-  -exportPath build/export \
-  -exportOptionsPlist ExportOptions.plist
+# Используя Swift Package Manager
+swift build
 ```
 
 ---
 
-## 🔧 Настройка расширений (для полного функционала)
+## 📱 Расширения
 
-Все таргеты уже созданы в проекте. Нужно только настроить подпись:
+### Keyboard Extension
+Системная клавиатура с встроенным переводом выделенного текста.
+- Требование: Full Access в настройках клавиатуры
+- Перевод через App Groups + Darwin notifications
 
-### 1. Keyboard Extension (`RussianLocalizerKeyboard`)
-- **Bundle ID**: `com.russianlocalizer.keyboard`
-- **NSExtensionPointIdentifier**: `com.apple.keyboard-service`
-- **App Groups**: `group.com.russianlocalizer`
-- **Entitlements**: `com.apple.security.application-groups`
-
-### 2. Safari Web Extension (`RussianLocalizerSafari`)
-- **Bundle ID**: `com.russianlocalizer.safari`
-- **NSExtensionPointIdentifier**: `com.apple.Safari.web-extension`
-- **Manifest V3** с native messaging
-- **App Groups**: `group.com.russianlocalizer`
-
-### 3. Native Messaging Host (`RussianLocalizerNativeHost`)
-```bash
-# Сборка и установка
-cd Scripts
-./build_native_host.sh release
-./install_native_host.sh
-
-# Удаление
-./uninstall_native_host.sh
-```
-Манифест ставится в `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/`
-и Safari bundle.
-
-### 4. App Groups (обязательно для всех таргетов)
-1. Apple Developer Portal → Identifiers → Add App Group: `group.com.russianlocalizer`
-2. Xcode → Signing & Capabilities → + App Groups → `group.com.russianlocalizer`
-3. Повторить для всех 5 таргетов
-
----
-
-## 📦 Структура проекта
-
-```
-RussianLocalizer/
-├── Package.swift                    # SPM manifest
-├── README.md                        # This file
-├── ARCHITECTURE.md                  # System architecture deep-dive
-├── CONTRIBUTING.md                  # Contribution guide
-├── PRIVACY_POLICY.md                # Privacy policy (App Store)
-├── CHANGELOG.md                     # Version history
-├── LICENSES.md                      # All licenses
-├── RussianLocalizer.xcodeproj/      # Xcode project (5 targets)
-├── Configs/
-│   ├── Common.xcconfig              # Shared build settings
-│   ├── Debug.xcconfig               # Debug config
-│   └── Release.xcconfig             # Release config
-├── Resources/
-│   ├── Info.plist                   # App config + privacy strings
-│   ├── RussianLocalizer.entitlements
-│   ├── Assets.xcassets/             # App icons (31 sizes), colors
-│   ├── LaunchScreen.storyboard
-│   └── Settings.bundle/             # Settings + licenses
-├── Scripts/
-│   ├── build_native_host.sh         # Build native host
-│   ├── install_native_host.sh       # Install manifests
-│   └── uninstall_native_host.sh
-├── Sources/
-│   ├── Core/                        # RussianLocalizerCore library
-│   │   ├── Models/
-│   │   │   ├── Configuration.swift  # LocalizerConfiguration + enums
-│   │   │   ├── TextElement.swift    # TextElement, ScreenTextSnapshot
-│   │   │   └── TranslationRecord.swift # SwiftData model
-│   │   ├── Protocols/
-│   │   │   └── Services.swift       # All protocol definitions
-│   │   ├── Services/
-│   │   │   ├── AccessibilityTextExtractor.swift # UI + clipboard + keyboard
-│   │   │   ├── VisionOCRExtractor.swift         # ReplayKit + Vision + Metal
-│   │   │   ├── OnDeviceTranslator.swift         # Apple Translation + cache + batch
-│   │   │   ├── OverlayController.swift          # SwiftUI overlays (4 styles)
-│   │   │   ├── ConfigurationStore.swift         # App Groups + Darwin notifications
-│   │   │   ├── PermissionManager.swift          # iOS permissions
-│   │   │   ├── LocalizerOrchestrator.swift      # Actor-based coordination
-│   │   │   └── DarwinNotificationCenter.swift   # IPC
-│   │   └── Extensions/
-│   │       └── Dependencies.swift   # Dependency injection
-│   ├── UI/                          # RussianLocalizerUI library
-│   │   ├── ViewModels/
-│   │   │   └── MainViewModel.swift
-│   │   └── Views/
-│   │       ├── MainView.swift
-│   │       ├── SettingsView.swift
-│   │       ├── OnboardingView.swift
-│   │       ├── PermissionsView.swift
-│   │       ├── TranslationHistoryView.swift
-│   │       ├── ExcludedAppsView.swift
-│   │       ├── AboutView.swift
-│   │       └── RussianLocalizerApp.swift
-│   ├── Keyboard/                    # RussianLocalizerKeyboard target
-│   │   ├── Sources/
-│   │   │   ├── KeyboardViewController.swift
-│   │   │   ├── KeyboardView.swift
-│   │   │   └── TranslationToolbar.swift
-│   │   └── Resources/
-│   ├── Safari/                      # RussianLocalizerSafari target
-│   │   ├── Resources/
-│   │   │   ├── manifest.json
-│   │   │   ├── content.js
-│   │   │   ├── background.js
-│   │   │   ├── popup/
-│   │   │   └── options/
-│   │   └── Sources/
-│   └── NativeHost/                  # RussianLocalizerNativeHost target
-│       ├── main.swift               # CLI entry point
-│       └── Resources/
-├── Tests/
-│   ├── Unit/                        # 8 service test suites
-│   ├── Integration/                 # Pipeline + extension tests
-│   ├── UI/                          # XCUITest
-│   ├── Performance/                 # Benchmarks
-│   ├── Mocks/                       # Mock implementations
-│   └── TestHelpers/
-└── Screenshots/                     # App Store screenshots
-```
+### Safari Web Extension
+Перевод выделенного текста на веб-страницах.
+- Native Messaging Host для коммуникации
+- Manifest V3
 
 ---
 
 ## 🔒 Приватность
 
-- **Никакой сети** — перевод только на устройстве (Apple Translation / CoreML)
-- **Никаких логов** — `os_log` только для отладки, в релизе отключён
-- **Никакой телеметрии** — даже анонимной
-- **Никакого хранения** — снимки экрана не сохраняются, только в памяти на секунды
-- **Open Source** — проверьте код: [GitHub](https://github.com/russianlocalizer/RussianLocalizer)
-
-Полная политика: [PRIVACY_POLICY.md](PRIVACY_POLICY.md)
-
----
-
-## 🛠 Расширение
-
-### Добавить язык
-```swift
-// Sources/Core/Models/Configuration.swift
-public enum TargetLanguage: String, Codable, CaseIterable, Sendable {
-    // ... existing ...
-    case portuguese = "pt"
-    case italian = "it"
-    // Translation Framework поддерживает 20+ языков
-}
-```
-
-### Кастомная модель (CoreML)
-```swift
-// Заменить OnDeviceTranslator на CoreMLTranslator
-public final class CustomTranslator: Translator {
-    // Загрузить .mlmodelc (mBART, MarianMT, NLLB)
-    // Реализовать translate/translateBatch
-}
-```
-
----
-
-## ⚠️ Ограничения iOS и обходы
-
-| Ограничение | Решение в RussianLocalizer |
-|-------------|--------------------------|
-| Песочница — нет доступа к чужому UI | In-app Accessibility + Keyboard Extension + Action Extension + Safari Extension |
-| Нельзя читать экран без ReplayKit | Vision OCR + Screen Recording (user-initiated broadcast) |
-| Нельзя рисовать поверх других приложений | Оверлей в собственном UIWindow (.alert+100), touch forwarding |
-| Фоновые задачи ограничены | Processing background mode + эффективный скан |
+- **App Groups** для межпроцессного обмена конфигурацией
+- **Darwin Notifications** для сигнализации об изменениях (без payload)
+- **UserDefaults** с PrivacyInfo.xcprivacy для соответствия App Store
+- Никакой телеметрии, аналитики или облачной синхронизации
 
 ---
 
 ## 📄 Лицензия
 
-MIT — делайте что хотите, но сохраняйте приватность пользователей.
-
-См. [LICENSES.md](LICENSES.md) для лицензий зависимостей.
+MIT License — см. [LICENSE](LICENSE)
 
 ---
 
-## 🤝 Участие
+## 🤝 Вклад
 
-Приветствуются PR с:
-- Исправлениями багов
-- Новыми языками/моделями
-- Улучшениями производительности
-- Документацией
-- Тестами
-
-См. [CONTRIBUTING.md](CONTRIBUTING.md)
+PRы приветствуются! Пожалуйста, следуйте [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ---
 
 ## 📞 Поддержка
 
-- **Issues:** [GitHub Issues](https://github.com/russianlocalizer/RussianLocalizer/issues)
-- **Discussions:** [GitHub Discussions](https://github.com/russianlocalizer/RussianLocalizer/discussions)
-- **Email:** support@russianlocalizer.app
-- **Privacy:** privacy@russianlocalizer.app
-
----
-
-## 🙏 Благодарности
-
-- [Point-Free](https://pointfree.co) — `swift-dependencies`, `swift-custom-dump`, `swift-snapshot-testing`
-- Apple — Translation Framework, Vision, ReplayKit, Metal
-- Сообщество Swift — вдохновение и инструменты
-
----
-
-<div align="center">
-
-**Сделано для тех, кто хочет читать всё на родном языке. Без компромиссов.**
-
-⭐ Star us on GitHub if you find this useful!
-
-</div>
+- Issues: [GitHub Issues](https://github.com/your-org/RussianLocalizer/issues)
+- Документация: [Wiki](https://github.com/your-org/RussianLocalizer/wiki)

@@ -1,4 +1,5 @@
 import Foundation
+import Vision
 
 /// Supported target languages for translation
 public enum TargetLanguage: String, CaseIterable, Codable, Sendable {
@@ -176,7 +177,6 @@ public enum PerformanceMode: String, CaseIterable, Codable, Sendable {
     public var isAdaptive: Bool {
         return self == .adaptive
     }
-}
 }
 
 /// Main configuration for the localizer

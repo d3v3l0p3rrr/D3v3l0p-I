@@ -1,4 +1,5 @@
 import Foundation
+import ReplayKit
 import os.log
 
 /// Manages accessibility and screen capture permissions

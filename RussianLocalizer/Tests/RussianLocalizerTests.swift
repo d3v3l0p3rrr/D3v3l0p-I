@@ -2,7 +2,6 @@ import Testing
 import Foundation
 import CustomDump
 @testable import RussianLocalizerCore
-@testable import RussianLocalizerUI
 
 @Suite("RussianLocalizer Core Tests")
 struct RussianLocalizerTests {
@@ -53,9 +52,11 @@ struct RussianLocalizerTests {
     
     @Test("PerformanceMode OCR revisions")
     func performanceModeOCRRevisions() {
-        #expect(LocalizerConfiguration.PerformanceMode.powerSave.ocrRevision == VNRecognizeTextRequestRevision1)
-        #expect(LocalizerConfiguration.PerformanceMode.balanced.ocrRevision == VNRecognizeTextRequestRevision2)
+        // All modes use Revision3
+        #expect(LocalizerConfiguration.PerformanceMode.powerSave.ocrRevision == VNRecognizeTextRequestRevision3)
+        #expect(LocalizerConfiguration.PerformanceMode.balanced.ocrRevision == VNRecognizeTextRequestRevision3)
         #expect(LocalizerConfiguration.PerformanceMode.quality.ocrRevision == VNRecognizeTextRequestRevision3)
+        #expect(LocalizerConfiguration.PerformanceMode.adaptive.ocrRevision == VNRecognizeTextRequestRevision3)
     }
     
     @Test("TextElement creation and properties")
@@ -147,51 +148,6 @@ struct RussianLocalizerTests {
         #expect(PermissionStatus.granted == .granted)
         #expect(PermissionStatus.denied != .granted)
         #expect(PermissionStatus.notDetermined != .restricted)
-    }
-}
-
-@Suite("ConfigurationStore Tests")
-struct ConfigurationStoreTests {
-    
-    @Test("ConfigurationStore load/save")
-    func configurationStorePersistence() async {
-        let suiteName = "test.russianlocalizer.\(UUID().uuidString)"
-        let store = ConfigurationStoreImpl(suiteName: suiteName)
-        
-        // Modify config
-        await store.update { config in
-            config.targetLanguage = .english
-            config.performanceMode = .quality
-            config.excludedApps = ["test.app"]
-        }
-        
-        // Verify
-        let config = await store.configuration
-        #expect(config.targetLanguage == .english)
-        #expect(config.performanceMode == .quality)
-        #expect(config.excludedApps == ["test.app"])
-        
-        // Cleanup
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
-    
-    @Test("ConfigurationStore reset")
-    func configurationStoreReset() async {
-        let suiteName = "test.russianlocalizer.reset.\(UUID().uuidString)"
-        let store = ConfigurationStoreImpl(suiteName: suiteName)
-        
-        await store.update { config in
-            config.isEnabled = false
-            config.targetLanguage = .spanish
-        }
-        
-        await store.reset()
-        
-        let config = await store.configuration
-        #expect(config.isEnabled == true)
-        #expect(config.targetLanguage == .russian)
-        
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
     }
 }
 

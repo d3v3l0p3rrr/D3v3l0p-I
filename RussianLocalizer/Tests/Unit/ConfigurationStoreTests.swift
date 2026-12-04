@@ -3,7 +3,6 @@ import Foundation
 import Combine
 import CustomDump
 @testable import RussianLocalizerCore
-@testable import RussianLocalizerTests
 
 @Suite("ConfigurationStore Tests")
 struct ConfigurationStoreTests {
@@ -59,7 +58,7 @@ struct ConfigurationStoreTests {
             for i in 0..<100 {
                 group.addTask {
                     await store.update { config in
-                        config.excludedApps.append("app\(i)")
+                        config.excludedApps.insert("app\(i)")
                     }
                 }
             }
@@ -93,7 +92,7 @@ struct ConfigurationStoreTests {
         
         await task.value
         
-        #expect(receivedConfigs.count >= 3)
+        #expect(receivedConfigs.count >= 4) // Initial + 3 updates
         #expect(receivedConfigs[1].targetLanguage == .english)
         #expect(receivedConfigs[2].targetLanguage == .spanish)
         #expect(receivedConfigs[3].targetLanguage == .russian)

@@ -13,7 +13,7 @@ public final class OnDeviceTranslator: Translator, @unchecked Sendable {
     private let sessionPool = SessionPool()
     private let translationCache = TranslationCache(maxSize: 2000)
     private let progressTracker = ProgressTracker()
-    private let batchProcessor = BatchProcessor(maxConcurrency: 4)
+    private let batchProcessor: BatchProcessor
 
     public init(maxConcurrentTranslations: Int = 4) {
         self.batchProcessor = BatchProcessor(maxConcurrency: maxConcurrentTranslations)
@@ -132,7 +132,7 @@ public final class OnDeviceTranslator: Translator, @unchecked Sendable {
     // MARK: - Progress Streaming
 
     /// Stream model download progress for a language pair
-    public func progressStream(for targetLanguage: String, from sourceLanguage: String? = nil) -> AsyncStream<TranslationProgress> {
+    public func progressStream(for targetLanguage: String, from sourceLanguage: String? = nil) async -> AsyncStream<TranslationProgress> {
         let pair = LanguagePair(source: sourceLanguage, target: targetLanguage)
         return await progressTracker.stream(for: pair)
     }
@@ -206,28 +206,6 @@ private struct CacheKey: Hashable, Sendable {
     }
 }
 
-/// Translation progress with phase
-public struct TranslationProgress: Sendable, Equatable {
-    public let fraction: Double        // 0.0 - 1.0
-    public let phase: Phase
-    public let languagePair: String
-
-    public enum Phase: String, Sendable {
-        case idle, downloading, preparing, ready, failed
-    }
-
-    public static func ready(_ pair: String) -> TranslationProgress {
-        .init(fraction: 1.0, phase: .ready, languagePair: pair)
-    }
-}
-
-/// Cache statistics
-public struct CacheStatistics: Sendable {
-    public let count: Int
-    public let maxSize: Int
-    public let hitRate: Double
-}
-
 // MARK: - Actor: Session Pool
 
 private actor SessionPool {
@@ -264,6 +242,8 @@ private actor SessionPool {
                 source: pair.source.flatMap { Locale.Language(identifier: $0) },
                 target: Locale.Language(identifier: pair.target)
             )
+            // Note: TranslationSession is obtained via SwiftUI .translationTask modifier
+            // For non-UI contexts, this will fail. The app must provide a UI anchor.
             let session = TranslationSession(configuration: config)
             try await session.prepare()
             return session
@@ -287,7 +267,7 @@ private actor SessionPool {
             for key in expiredKeys { sessions.removeValue(forKey: key) }
             return
         }
-        
+
         // Otherwise evict least recently used
         if let oldestPair = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
             sessions.removeValue(forKey: oldestPair)
@@ -338,17 +318,23 @@ private actor TranslationCache {
 
     func set(_ key: CacheKey, _ value: String) {
         let byteSize = value.utf8.count
-        
+
+        // Handle overwrite: subtract old byte size if key exists
+        if let oldEntry = cache[key] {
+            currentBytes -= oldEntry.byteSize
+            updateAccess(key)
+        }
+
         // Evict by byte size
         while currentBytes + byteSize > maxBytes && !accessOrder.isEmpty {
             evictOldest()
         }
-        
+
         // Evict by entry count
         while cache.count >= maxEntries && !accessOrder.isEmpty {
             evictOldest()
         }
-        
+
         cache[key] = CacheEntry(value: value, byteSize: byteSize)
         currentBytes += byteSize
         accessOrder.append(key)
@@ -442,19 +428,19 @@ private struct BatchProcessor: Sendable {
         _ items: [(Int, Input)],
         _ transform: @Sendable (Int, Input) async throws -> (Int, Output)
     ) async throws -> [(Int, Output)] {
-        let limiter = ConcurrencyLimiter(max: maxConcurrency)
-        
         try await withThrowingTaskGroup(of: (Int, Output).self) { group in
             var index = 0
+            let limiter = ConcurrencyLimiter(max: maxConcurrency)
 
-            func addNext() {
+            func addNext() async {
                 while index < items.count {
                     if await limiter.tryAcquire() {
                         let (idx, item) = items[index]
                         index += 1
                         group.addTask {
-                            defer { await limiter.release() }
-                            return try await transform(idx, item)
+                            let result = try await transform(idx, item)
+                            await limiter.release()
+                            return result
                         }
                     } else {
                         break
@@ -462,12 +448,12 @@ private struct BatchProcessor: Sendable {
                 }
             }
 
-            addNext()
+            await addNext()
 
             var results: [(Int, Output)] = []
             for try await result in group {
                 results.append(result)
-                addNext()
+                await addNext()
             }
 
             return results.sorted { $0.0 < $1.0 }

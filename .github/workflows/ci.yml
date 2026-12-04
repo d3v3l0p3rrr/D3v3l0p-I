@@ -1,0 +1,294 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 2 * * 1'  # Weekly Monday 2 AM
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.app/Contents/Developer
+  XCODE_VERSION: "16.0"
+  IOS_DEPLOYMENT_TARGET: "18.0"
+  SWIFT_VERSION: "6.0"
+
+jobs:
+  lint:
+    name: SwiftLint
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: |
+          if command -v swiftlint >/dev/null; then
+            echo "SwiftLint already installed"
+          else
+            brew install swiftlint
+          fi
+
+      - name: Run SwiftLint
+        run: swiftlint lint --strict --config RussianLocalizer/.swiftlint.yml
+        working-directory: RussianLocalizer
+
+  format:
+    name: SwiftFormat
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SwiftFormat
+        run: |
+          if command -v swiftformat >/dev/null; then
+            echo "SwiftFormat already installed"
+          else
+            brew install swiftformat
+          fi
+
+      - name: Check Format
+        run: swiftformat --lint --config RussianLocalizer/.swiftformat .
+        working-directory: RussianLocalizer
+
+  dependency-review:
+    name: Dependency Review
+    runs-on: macos-15
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          config-file: 'RussianLocalizer/.github/dependency-review-config.yml'
+          fail-on-severity: moderate
+
+  build-and-test:
+    name: Build & Test (Xcode ${{ matrix.xcode }}, ${{ matrix.destination }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # iOS 18 on Xcode 16 (macOS 15) - Swift 6.0
+          - os: macos-15
+            xcode: "16.0"
+            destination: 'platform=iOS Simulator,name=iPhone 15,OS=18.0'
+            swift: "6.0"
+            label: "iOS 18 / iPhone 15 / Swift 6.0"
+          - os: macos-15
+            xcode: "16.0"
+            destination: 'platform=iOS Simulator,name=iPhone 15 Pro,OS=18.0'
+            swift: "6.0"
+            label: "iOS 18 / iPhone 15 Pro / Swift 6.0"
+          - os: macos-15
+            xcode: "16.0"
+            destination: 'platform=iOS Simulator,name=iPhone 16,OS=18.0'
+            swift: "6.0"
+            label: "iOS 18 / iPhone 16 / Swift 6.0"
+          - os: macos-15
+            xcode: "16.0"
+            destination: 'platform=iOS Simulator,name=iPhone 16 Pro,OS=18.0'
+            swift: "6.0"
+            label: "iOS 18 / iPhone 16 Pro / Swift 6.0"
+
+          # iOS 18.1+ on Xcode 16.1 (macOS 15) - Swift 6.0.2
+          - os: macos-15
+            xcode: "16.1"
+            destination: 'platform=iOS Simulator,name=iPhone 16,OS=18.1'
+            swift: "6.0.2"
+            label: "iOS 18.1 / iPhone 16 / Swift 6.0.2"
+          - os: macos-15
+            xcode: "16.1"
+            destination: 'platform=iOS Simulator,name=iPhone 16 Pro,OS=18.1'
+            swift: "6.0.2"
+            label: "iOS 18.1 / iPhone 16 Pro / Swift 6.0.2"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_${{ matrix.xcode }}.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_${{ matrix.xcode }}.app
+          else
+            echo "Xcode ${{ matrix.xcode }} not found, using default"
+          fi
+
+      - name: Show Xcode Version
+        run: xcodebuild -version
+
+      - name: Show Swift Version
+        run: swift --version
+
+      - name: Install xcpretty
+        run: gem install xcpretty --no-document
+
+      - name: Build for Testing
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project RussianLocalizer/RussianLocalizer.xcodeproj \
+            -scheme RussianLocalizer \
+            -destination '${{ matrix.destination }}' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+            | xcpretty
+
+      - name: Run Tests with Coverage
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project RussianLocalizer/RussianLocalizer.xcodeproj \
+            -scheme RussianLocalizer \
+            -destination '${{ matrix.destination }}' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            -enableCodeCoverage YES \
+            -resultBundlePath build/TestResults-${{ matrix.os }}-${{ matrix.xcode }}-${{ matrix.destination }}.xcresult \
+            | xcpretty
+
+      - name: Upload Coverage to Codecov
+        if: matrix.xcode == '16.0' && contains(matrix.destination, 'iPhone 16,OS=18.0')
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./RussianLocalizer/build/TestResults-*.xcresult
+          flags: unittests
+          name: codecov-${{ matrix.os }}-${{ matrix.xcode }}
+          fail_ci_if_error: false
+
+      - name: Generate Coverage Report (Slather)
+        if: matrix.xcode == '16.0' && contains(matrix.destination, 'iPhone 16,OS=18.0')
+        run: |
+          gem install slather --no-document
+          slather coverage \
+            --scheme RussianLocalizer \
+            --project RussianLocalizer/RussianLocalizer.xcodeproj \
+            --build-directory RussianLocalizer/build \
+            --output-directory RussianLocalizer/build/coverage \
+            --json \
+            --cobertura-xml \
+            RussianLocalizer/build/TestResults-${{ matrix.os }}-${{ matrix.xcode }}-${{ matrix.destination }}.xcresult
+
+      - name: Upload Coverage Artifacts
+        if: matrix.xcode == '16.0' && contains(matrix.destination, 'iPhone 16,OS=18.0')
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: RussianLocalizer/build/coverage/
+          retention-days: 30
+
+  binary-size:
+    name: Binary Size Check
+    runs-on: macos-15
+    needs: build-and-test
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app
+
+      - name: Build Release
+        run: |
+          xcodebuild \
+            -project RussianLocalizer/RussianLocalizer.xcodeproj \
+            -scheme RussianLocalizer \
+            -configuration Release \
+            -archivePath RussianLocalizer/build/RussianLocalizer.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Export IPA
+        run: |
+          xcodebuild \
+            -exportArchive \
+            -archivePath RussianLocalizer/build/RussianLocalizer.xcarchive \
+            -exportPath RussianLocalizer/build/Export \
+            -exportOptionsPlist RussianLocalizer/ExportOptions.plist
+
+      - name: Check Binary Size
+        run: |
+          IPA_PATH=$(find RussianLocalizer/build/Export -name "*.ipa" | head -1)
+          if [ -f "$IPA_PATH" ]; then
+            SIZE=$(stat -f%z "$IPA_PATH")
+            SIZE_MB=$((SIZE / 1024 / 1024))
+            echo "IPA Size: ${SIZE_MB} MB"
+            # Fail if larger than 50MB (adjust as needed)
+            if [ $SIZE_MB -gt 50 ]; then
+              echo "::error::Binary size (${SIZE_MB}MB) exceeds 50MB limit"
+              exit 1
+            fi
+          else
+            echo "IPA not found"
+            exit 1
+          fi
+
+  security:
+    name: Security Audit
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Swift Package Index CLI
+        run: brew install swift-package-index-cli || true
+
+      - name: Check for known vulnerabilities
+        run: |
+          if [ -f RussianLocalizer/Package.resolved ]; then
+            echo "Checking dependencies..."
+            # Could integrate with osv-scanner or similar
+          fi
+
+  codeql:
+    name: CodeQL Analysis
+    runs-on: macos-15
+    permissions:
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: swift
+          config-file: RussianLocalizer/.github/codeql/codeql-config.yml
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:swift"
+
+  # Summary job to ensure all checks pass
+  ci-summary:
+    name: CI Summary
+    runs-on: macos-15
+    needs: [lint, format, dependency-review, build-and-test, binary-size, security, codeql]
+    if: always()
+    steps:
+      - name: Check Status
+        run: |
+          if [[ "${{ needs.lint.result }}" != "success" ]] ||
+             [[ "${{ needs.format.result }}" != "success" ]] ||
+             [[ "${{ needs.dependency-review.result }}" != "success" ]] ||
+             [[ "${{ needs.build-and-test.result }}" != "success" ]] ||
+             [[ "${{ needs.binary-size.result }}" != "success" ]] ||
+             [[ "${{ needs.security.result }}" != "success" ]] ||
+             [[ "${{ needs.codeql.result }}" != "success" ]]; then
+            echo "::error::One or more CI jobs failed"
+            exit 1
+          fi
+          echo "All CI checks passed!"

@@ -3,6 +3,7 @@ import os.log
 
 /// Wrapper around CFNotificationCenter for inter-process communication
 /// Used for syncing configuration between main app, keyboard extension, Safari extension, etc.
+/// Note: Darwin notifications do NOT carry userInfo payload - use App Groups (UserDefaults) for data transfer
 public struct DarwinNotificationCenter {
     private static let center = CFNotificationCenterGetDarwinNotifyCenter()
     private static let logger = Logger(subsystem: "com.russianlocalizer", category: "DarwinNotifications")
@@ -20,13 +21,14 @@ public struct DarwinNotificationCenter {
     }
 
     /// Post a notification to all processes in the App Group
+    /// Note: userInfo is NOT delivered via Darwin notifications (always nil on receiver)
+    /// Use App Groups (UserDefaults) for actual data transfer
     public static func post(name: NotificationName, userInfo: [String: Any]? = nil) {
-        let info = userInfo as CFDictionary?
         CFNotificationCenterPostNotification(
             center,
             name.cfString,
-            nil,
-            info,
+            nil, // observer - not used for Darwin notifications
+            nil, // userInfo - NOT delivered via Darwin center
             true // deliver immediately
         )
         logger.debug("Posted notification: \(name.rawValue)")
@@ -34,27 +36,29 @@ public struct DarwinNotificationCenter {
 
     /// Observe a notification
     /// Callback runs on a background queue
+    /// Note: userInfo parameter will always be nil for Darwin notifications
     public static func observe(
         name: NotificationName,
         queue: DispatchQueue = .global(qos: .utility),
         callback: @escaping @Sendable (NotificationName, [String: Any]?) -> Void
     ) -> ObserverToken {
         let observer = Observer(callback: callback)
+        // Single retain - ObserverToken will own the observer
         let observerRef = Unmanaged.passRetained(observer).toOpaque()
 
         CFNotificationCenterAddObserver(
             center,
             observerRef,
-            { _, observerRef, name, _, userInfo in
+            { _, observerRef, name, _, _ in
                 guard let observerRef = observerRef,
                       let name = name?.rawValue as String?,
                       let notificationName = NotificationName(rawValue: name) else { return }
 
                 let observer = Unmanaged<Observer>.fromOpaque(observerRef).takeUnretainedValue()
-                let info = userInfo as? [String: Any]
 
+                // Darwin notifications don't deliver userInfo - always nil
                 queue.async {
-                    observer.callback(notificationName, info)
+                    observer.callback(notificationName, nil)
                 }
             },
             name.cfString,
@@ -62,7 +66,7 @@ public struct DarwinNotificationCenter {
             .deliverImmediately
         )
 
-        return ObserverToken(observer: observer)
+        return ObserverToken(observerRef: observerRef)
     }
 
     /// Remove an observer
@@ -80,14 +84,15 @@ public struct DarwinNotificationCenter {
 /// Token representing an observer registration - automatically releases on deinit
 public final class ObserverToken: @unchecked Sendable {
     let observerRef: UnsafeMutableRawPointer
-    private let observer: Observer
+    private var released = false
 
-    init(observer: Observer) {
-        self.observer = observer
-        self.observerRef = Unmanaged.passRetained(observer).toOpaque()
+    init(observerRef: UnsafeMutableRawPointer) {
+        self.observerRef = observerRef
     }
 
     func release() {
+        guard !released else { return }
+        released = true
         Unmanaged<Observer>.fromOpaque(observerRef).release()
     }
 
@@ -109,10 +114,11 @@ private final class Observer: NSObject, @unchecked Sendable {
 /// SwiftUI-friendly observation
 extension DarwinNotificationCenter {
     /// Creates an AsyncStream for a notification
+    /// Note: userInfo will always be nil for Darwin notifications
     public static func stream(for name: NotificationName) -> AsyncStream<[String: Any]?> {
         AsyncStream { continuation in
-            let token = observe(name: name) { _, userInfo in
-                continuation.yield(userInfo)
+            let token = observe(name: name) { _, _ in
+                continuation.yield(nil) // Darwin notifications don't carry payload
             }
 
             continuation.onTermination = { _ in

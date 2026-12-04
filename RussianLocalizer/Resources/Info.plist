@@ -30,22 +30,14 @@
         <string>UIInterfaceOrientationPortraitUpsideDown</string>
     </array>
     
-    <!-- Privacy Permissions -->
-    <key>NSAccessibilityUsageDescription</key>
-    <string>RussianLocalizer нужен доступ к Universal Access для чтения текста в других приложениях и его перевода на русский язык. Все данные обрабатываются локально на устройстве.</string>
+    <!-- Privacy Permissions (iOS) -->
+    <key>NSCameraUsageDescription</key>
+    <string>RussianLocalizer использует камеру для OCR распознавания текста.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>RussianLocalizer может обращаться к медиатеке для перевода текста на изображениях.</string>
     
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>RussianLocalizer использует запись экрана для OCR распознавания текста в играх, веб-вью и приложениях с нестандартным рендерингом. Никакие записи не сохраняются.</string>
-    
-    <!-- Background Modes -->
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>processing</string>
-    </array>
-    
-    <!-- Translation -->
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>Не используется. Перевод полностью локальный.</string>
+    <!-- Background Modes - processing requires BGTaskScheduler setup -->
+    <!-- Removed UIBackgroundModes: processing until BGTaskScheduler is implemented -->
     
     <!-- App Transport Security -->
     <key>NSAppTransportSecurity</key>
@@ -54,10 +46,6 @@
         <false/>
     </dict>
     
-    <!-- App Groups for extensions (if needed) -->
-    <key>com.apple.security.application-groups</key>
-    <array>
-        <string>group.com.russianlocalizer</string>
-    </array>
+    <!-- App Groups for extensions (defined in entitlements, not Info.plist) -->
 </dict>
 </plist>

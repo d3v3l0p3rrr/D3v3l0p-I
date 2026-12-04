@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import os.log
 
 /// Production-ready orchestrator with actor-isolated state and structured concurrency
@@ -14,11 +15,11 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
     private let overlayController: OverlayController
 
     // Actor-isolated state
-    private let state = OrchestratorState()
+    private let orchestratorState = OrchestratorState()
     private let pipeline = TranslationPipeline()
 
     public var statePublisher: AnyPublisher<LocalizerState, Never> {
-        state.publisher
+        orchestratorState.publisher
     }
 
     public init(
@@ -44,66 +45,69 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
 
         // Load initial config
         let config = await configurationStore.configuration
-        await state.setConfig(config)
+        await orchestratorState.setConfig(config)
 
         // Check permissions
         let a11yStatus = await permissionManager.accessibilityStatus
         guard a11yStatus == .granted || a11yStatus == .notDetermined else {
-            await state.setError(.accessibilityPermissionDenied)
+            await orchestratorState.setError(.accessibilityPermissionDenied)
             throw LocalizerError.accessibilityPermissionDenied
         }
 
-        // Start extractors with structured concurrency
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            // Accessibility extractor (primary)
-            group.addTask { [weak self] in
-                guard let self else { return }
-                try await self.accessibilityExtractor.start()
-            }
-
-            // Vision extractor (fallback) - only if not power save
-            if config.performanceMode != .powerSave {
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    let visionStatus = await self.permissionManager.screenCaptureStatus
-                    if visionStatus == .granted {
-                        try? await self.visionExtractor.start()
-                    }
-                }
-            }
-
-            // Start translation pipeline
-            group.addTask { [weak self] in
-                guard let self else { return }
-                await self.pipeline.run(
-                    accessibilityStream: self.accessibilityExtractor.snapshots,
-                    visionStream: self.visionExtractor.snapshots,
-                    translator: self.translator,
-                    overlay: self.overlayController,
-                    state: self.state
-                )
-            }
-
-            // Config watcher
-            group.addTask { [weak self] in
-                guard let self else { return }
-                await self.watchConfiguration()
-            }
-
-            // Wait for all to start (first completion)
-            try await group.next()
+        // Start extractors and pipeline as independent long-running tasks
+        // Don't use withThrowingTaskGroup that waits for completion
+        let accessibilityTask = Task { [weak self] in
+            guard let self else { return }
+            try await self.accessibilityExtractor.start()
         }
 
-        await state.setScanning(true)
+        var visionTask: Task<Void, Never>?
+        if config.performanceMode != .powerSave {
+            visionTask = Task { [weak self] in
+                guard let self else { return }
+                let visionStatus = await self.permissionManager.screenCaptureStatus
+                if visionStatus == .granted {
+                    try? await self.visionExtractor.start()
+                }
+            }
+        }
+
+        let pipelineTask = Task { [weak self] in
+            guard let self else { return }
+            await self.pipeline.run(
+                accessibilityStream: self.accessibilityExtractor.snapshots,
+                visionStream: self.visionExtractor.snapshots,
+                translator: self.translator,
+                overlay: self.overlayController,
+                state: self.orchestratorState
+            )
+        }
+
+        let configWatcherTask = Task { [weak self] in
+            guard let self else { return }
+            await self.watchConfiguration()
+        }
+
+        // Store tasks for later cancellation
+        await orchestratorState.storeTasks(
+            accessibility: accessibilityTask,
+            vision: visionTask,
+            pipeline: pipelineTask,
+            configWatcher: configWatcherTask
+        )
+
+        // Brief wait to ensure extractors start, then mark as scanning
+        try await Task.sleep(nanoseconds: 100_000_000) // 100ms
+        await orchestratorState.setScanning(true)
         logger.info("Localizer started successfully")
     }
 
     public func stop() async {
         logger.info("Stopping localizer orchestrator")
-        await state.setScanning(false)
+        await orchestratorState.setScanning(false)
 
-        // Cancel pipeline (cancels all child tasks)
-        await pipeline.cancel()
+        // Cancel all stored tasks
+        await orchestratorState.cancelAllTasks()
 
         // Stop extractors
         await accessibilityExtractor.stop()
@@ -117,7 +121,7 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
 
     public func pause() async {
         logger.info("Pausing localizer orchestrator")
-        
+
         // Pause pipeline (stops processing but keeps extractors ready)
         await pipeline.pause()
 
@@ -137,8 +141,8 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
         // Restart extractors
         do {
             try await accessibilityExtractor.start()
-            
-            let config = await state.config
+
+            let config = await orchestratorState.config
             if config.performanceMode != .powerSave {
                 let visionStatus = await permissionManager.screenCaptureStatus
                 if visionStatus == .granted {
@@ -155,9 +159,10 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
             visionStream: visionExtractor.snapshots,
             translator: translator,
             overlay: overlayController,
-            state: state
+            state: orchestratorState
         )
 
+        await orchestratorState.setScanning(true)
         logger.info("Localizer resumed")
     }
 
@@ -167,15 +172,15 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
     }
 
     public func translateSelection(at point: CGPoint) async -> String? {
-        // Get latest snapshot from accessibility extractor
-        let snapshot = await accessibilityExtractor.snapshots.first(where: { _ in true })
+        // Get latest snapshot from state actor (not from extractor stream)
+        let snapshot = await orchestratorState.latestSnapshot
         guard let snapshot else { return nil }
 
         let element = snapshot.translatableElements.first { $0.boundingBox.contains(point) }
         guard let element else { return nil }
 
         do {
-            let config = await state.config
+            let config = await orchestratorState.config
             return try await translator.translate(
                 element.originalText,
                 from: nil,
@@ -191,7 +196,7 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
 
     private func watchConfiguration() async {
         for await config in await configurationStore.configurationPublisher.values {
-            await state.setConfig(config)
+            await orchestratorState.setConfig(config)
 
             if !config.isEnabled {
                 await stop()
@@ -209,7 +214,7 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
     // MARK: - State Access (for protocol conformance)
 
     public var state: LocalizerState {
-        get async { await state.currentState }
+        get async { await orchestratorState.currentState }
     }
 }
 
@@ -219,8 +224,15 @@ private actor OrchestratorState {
     private var currentState = LocalizerState()
     private let subject = CurrentValueSubject<LocalizerState, Never>(LocalizerState())
 
+    // Stored tasks for lifecycle management
+    private var accessibilityTask: Task<Void, Error>?
+    private var visionTask: Task<Void, Never>?
+    private var pipelineTask: Task<Void, Never>?
+    private var configWatcherTask: Task<Void, Never>?
+
     var publisher: AnyPublisher<LocalizerState, Never> { subject.eraseToAnyPublisher() }
     var config: LocalizerConfiguration { currentState.configuration ?? LocalizerConfiguration() }
+    var latestSnapshot: ScreenTextSnapshot? { currentState.currentSnapshot }
 
     func setScanning(_ scanning: Bool) {
         currentState.isScanning = scanning
@@ -245,6 +257,29 @@ private actor OrchestratorState {
     }
 
     var currentState: LocalizerState { currentState }
+
+    func storeTasks(
+        accessibility: Task<Void, Error>,
+        vision: Task<Void, Never>?,
+        pipeline: Task<Void, Never>,
+        configWatcher: Task<Void, Never>
+    ) {
+        accessibilityTask = accessibility
+        visionTask = vision
+        pipelineTask = pipeline
+        configWatcherTask = configWatcher
+    }
+
+    func cancelAllTasks() {
+        accessibilityTask?.cancel()
+        visionTask?.cancel()
+        pipelineTask?.cancel()
+        configWatcherTask?.cancel()
+        accessibilityTask = nil
+        visionTask = nil
+        pipelineTask = nil
+        configWatcherTask = nil
+    }
 }
 
 // MARK: - Actor: Translation Pipeline
@@ -273,7 +308,7 @@ private actor TranslationPipeline {
             )
         }
 
-        await pipelineTask?.value
+        // Don't await pipelineTask - it runs indefinitely
     }
 
     func cancel() {
@@ -297,7 +332,7 @@ private actor TranslationPipeline {
     ) {
         guard !isRunning else { return }
         isRunning = true
-        
+
         pipelineTask = Task { [weak self] in
             await self?.runPipeline(
                 accessibilityStream: accessibilityStream,
@@ -332,7 +367,7 @@ private actor TranslationPipeline {
         AsyncStream { continuation in
             var lastYielded: ScreenTextSnapshot?
 
-            Task {
+            let primaryTask = Task {
                 for await snapshot in primary {
                     lastYielded = snapshot
                     continuation.yield(snapshot)
@@ -340,7 +375,7 @@ private actor TranslationPipeline {
                 continuation.finish()
             }
 
-            Task {
+            let secondaryTask = Task {
                 for await snapshot in secondary {
                     // Vision snapshots are supplementary - only yield if significantly different from last yielded
                     if lastYielded == nil || hasSignificantChanges(snapshot, lastYielded) {
@@ -348,6 +383,11 @@ private actor TranslationPipeline {
                         continuation.yield(snapshot)
                     }
                 }
+            }
+
+            continuation.onTermination = { @Sendable _ in
+                primaryTask.cancel()
+                secondaryTask.cancel()
             }
         }
     }
@@ -426,6 +466,18 @@ private actor TranslationPipeline {
     private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
         guard let old = old else { return true }
         if abs(new.elements.count - old.elements.count) > 5 { return true }
-        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
+        // Compare both text and positions (quantized bounding boxes)
+        let newKeys = Set(new.translatableElements.map { "\($0.originalText)-\(quantize($0.boundingBox))" })
+        let oldKeys = Set(old.translatableElements.map { "\($0.originalText)-\(quantize($0.boundingBox))" })
+        return newKeys != oldKeys
+    }
+
+    private func quantize(_ rect: CGRect) -> String {
+        // Quantize to 10px grid for comparison
+        let qx = Int(rect.origin.x / 10) * 10
+        let qy = Int(rect.origin.y / 10) * 10
+        let qw = Int(rect.width / 10) * 10
+        let qh = Int(rect.height / 10) * 10
+        return "\(qx),\(qy),\(qw),\(qh)"
     }
 }
