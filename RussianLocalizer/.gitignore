@@ -1,2 +1,9 @@
 node_modules/
 package*.json
+.swiftpm/
+.build/
+DerivedData/
+*.xcarchive
+*.ipa
+.DS_Store
+*.swp
