@@ -1,8 +1,8 @@
 import Foundation
-import Combine
 import os.log
 
-/// Main orchestrator coordinating all localizer components
+/// Production-ready orchestrator with actor-isolated state and structured concurrency
+/// Coordinates: extractors → translator → overlay with backpressure handling
 public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked Sendable {
     private let logger = Logger(subsystem: "com.russianlocalizer", category: "Orchestrator")
 
@@ -13,17 +13,12 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
     private let translator: Translator
     private let overlayController: OverlayController
 
-    private let stateSubject = CurrentValueSubject<LocalizerState, Never>(LocalizerState())
-    private var extractorTasks: [Task<Void, Never>] = []
-    private var translationTask: Task<Void, Never>?
-    private var currentConfig: LocalizerConfiguration
-
-    public var state: LocalizerState {
-        get async { stateSubject.value }
-    }
+    // Actor-isolated state
+    private let state = OrchestratorState()
+    private let pipeline = TranslationPipeline()
 
     public var statePublisher: AnyPublisher<LocalizerState, Never> {
-        stateSubject.eraseToAnyPublisher()
+        state.publisher
     }
 
     public init(
@@ -40,98 +35,117 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
         self.visionExtractor = visionExtractor
         self.translator = translator
         self.overlayController = overlayController
-        self.currentConfig = LocalizerConfiguration()
     }
+
+    // MARK: - Lifecycle
 
     public func start() async throws {
         logger.info("Starting localizer orchestrator")
 
         // Load initial config
-        currentConfig = await configurationStore.configuration
+        let config = await configurationStore.configuration
+        await state.setConfig(config)
 
         // Check permissions
-        let accessibilityStatus = await permissionManager.accessibilityStatus
-        guard accessibilityStatus == .granted || accessibilityStatus == .notDetermined else {
-            logger.error("Accessibility permission required")
-            await updateState { $0.lastError = .accessibilityPermissionDenied }
+        let a11yStatus = await permissionManager.accessibilityStatus
+        guard a11yStatus == .granted || a11yStatus == .notDetermined else {
+            await state.setError(.accessibilityPermissionDenied)
             throw LocalizerError.accessibilityPermissionDenied
         }
 
-        // Start accessibility extractor (primary)
-        try await accessibilityExtractor.start()
-
-        // Start vision extractor (fallback) if enabled and permission granted
-        if currentConfig.performanceMode != .powerSave {
-            let visionStatus = await permissionManager.screenCaptureStatus
-            if visionStatus == .granted {
-                try? await visionExtractor.start()
+        // Start extractors with structured concurrency
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            // Accessibility extractor (primary)
+            group.addTask { [weak self] in
+                guard let self else { return }
+                try await self.accessibilityExtractor.start()
             }
+
+            // Vision extractor (fallback) - only if not power save
+            if config.performanceMode != .powerSave {
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    let visionStatus = await self.permissionManager.screenCaptureStatus
+                    if visionStatus == .granted {
+                        try? await self.visionExtractor.start()
+                    }
+                }
+            }
+
+            // Start translation pipeline
+            group.addTask { [weak self] in
+                guard let self else { return }
+                await self.pipeline.run(
+                    accessibilityStream: self.accessibilityExtractor.snapshots,
+                    visionStream: self.visionExtractor.snapshots,
+                    translator: self.translator,
+                    overlay: self.overlayController,
+                    state: self.state
+                )
+            }
+
+            // Config watcher
+            group.addTask { [weak self] in
+                guard let self else { return }
+                await self.watchConfiguration()
+            }
+
+            // Wait for all to start (first completion)
+            try await group.next()
         }
 
-        // Start translation pipeline
-        startTranslationPipeline()
-
-        // Watch config changes
-        Task { [weak self] in
-            await self?.watchConfiguration()
-        }
-
-        await updateState { $0.isScanning = true }
+        await state.setScanning(true)
         logger.info("Localizer started successfully")
     }
 
     public func stop() async {
         logger.info("Stopping localizer orchestrator")
+        await state.setScanning(false)
 
-        for task in extractorTasks {
-            task.cancel()
-        }
-        extractorTasks.removeAll()
+        // Cancel pipeline (cancels all child tasks)
+        await pipeline.cancel()
 
-        translationTask?.cancel()
-        translationTask = nil
-
+        // Stop extractors
         await accessibilityExtractor.stop()
         await visionExtractor.stop()
+
+        // Hide overlay
         overlayController.hideAll()
 
-        await updateState { $0.isScanning = false }
         logger.info("Localizer stopped")
     }
 
     public func toggle() async {
-        let newValue = !(await configurationStore.configuration).isEnabled
-        await configurationStore.update { $0.isEnabled = newValue }
+        let config = await configurationStore.configuration
+        await configurationStore.update { $0.isEnabled = !config.isEnabled }
     }
 
     public func translateSelection(at point: CGPoint) async -> String? {
-        // For on-demand mode: find element at point and translate
-        guard let snapshot = await accessibilityExtractor.snapshots.first(where: { _ in true }) else {
-            return nil
-        }
+        // Get latest snapshot from accessibility extractor
+        let snapshot = await accessibilityExtractor.snapshots.first(where: { _ in true })
+        guard let snapshot else { return nil }
 
-        let element = snapshot.translatableElements.first { element in
-            element.boundingBox.contains(point)
-        }
-
-        guard let element = element else { return nil }
+        let element = snapshot.translatableElements.first { $0.boundingBox.contains(point) }
+        guard let element else { return nil }
 
         do {
-            let translated = try await translator.translate(
+            let config = await state.config
+            return try await translator.translate(
                 element.originalText,
-                from: nil, // auto-detect
-                to: currentConfig.targetLanguage.rawValue
+                from: nil,
+                to: config.targetLanguage.rawValue
             )
-            return translated
         } catch {
             logger.error("On-demand translation failed: \(error.localizedDescription)")
             return nil
         }
     }
 
+    // MARK: - Configuration Watcher
+
     private func watchConfiguration() async {
         for await config in await configurationStore.configurationPublisher.values {
-            currentConfig = config
+            await state.setConfig(config)
 
             if !config.isEnabled {
                 await stop()
@@ -142,30 +156,135 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
             overlayController.setStyle(config.overlayStyle)
 
             // Restart extractors if performance mode changed
-            // (simplified - would need proper restart logic)
+            // (handled by pipeline restart on next start)
         }
     }
 
-    private func startTranslationPipeline() {
-        translationTask = Task { [weak self] in
-            await self?.runTranslationPipeline()
-        }
+    // MARK: - State Access (for protocol conformance)
+
+    public var state: LocalizerState {
+        get async { await state.currentState }
+    }
+}
+
+// MARK: - Actor: Orchestrator State
+
+private actor OrchestratorState {
+    private var currentState = LocalizerState()
+    private let subject = CurrentValueSubject<LocalizerState, Never>(LocalizerState())
+
+    var publisher: AnyPublisher<LocalizerState, Never> { subject.eraseToAnyPublisher() }
+    var config: LocalizerConfiguration { currentState.configuration ?? LocalizerConfiguration() }
+
+    func setScanning(_ scanning: Bool) {
+        currentState.isScanning = scanning
+        subject.send(currentState)
     }
 
-    private func runTranslationPipeline() async {
-        // Merge snapshots from both extractors
-        let accessibilityStream = accessibilityExtractor.snapshots
-        let visionStream = visionExtractor.snapshots
+    func setConfig(_ config: LocalizerConfiguration) {
+        currentState.configuration = config
+        subject.send(currentState)
+    }
 
-        // For simplicity, use accessibility as primary, vision as supplement
-        for await snapshot in accessibilityStream {
+    func setError(_ error: LocalizerError) {
+        currentState.lastError = error
+        subject.send(currentState)
+    }
+
+    func updateSnapshot(_ snapshot: ScreenTextSnapshot, translatedCount: Int) {
+        currentState.currentSnapshot = snapshot
+        currentState.translatedCount += translatedCount
+        currentState.currentApp = snapshot.sourceApp
+        subject.send(currentState)
+    }
+
+    var currentState: LocalizerState { currentState }
+}
+
+// MARK: - Actor: Translation Pipeline
+
+private actor TranslationPipeline {
+    private var pipelineTask: Task<Void, Never>?
+    private var isRunning = false
+
+    func run(
+        accessibilityStream: AsyncStream<ScreenTextSnapshot>,
+        visionStream: AsyncStream<ScreenTextSnapshot>,
+        translator: Translator,
+        overlay: OverlayController,
+        state: OrchestratorState
+    ) async {
+        guard !isRunning else { return }
+        isRunning = true
+
+        pipelineTask = Task { [weak self] in
+            await self?.runPipeline(
+                accessibilityStream: accessibilityStream,
+                visionStream: visionStream,
+                translator: translator,
+                overlay: overlay,
+                state: state
+            )
+        }
+
+        await pipelineTask?.value
+    }
+
+    func cancel() {
+        pipelineTask?.cancel()
+        pipelineTask = nil
+        isRunning = false
+    }
+
+    private func runPipeline(
+        accessibilityStream: AsyncStream<ScreenTextSnapshot>,
+        visionStream: AsyncStream<ScreenTextSnapshot>,
+        translator: Translator,
+        overlay: OverlayController,
+        state: OrchestratorState
+    ) async {
+        // Merge streams with priority: accessibility first, vision as supplement
+        let mergedStream = mergeStreams(accessibilityStream, visionStream)
+
+        for await snapshot in mergedStream {
             guard !Task.isCancelled else { break }
-            await processSnapshot(snapshot)
+            await processSnapshot(snapshot, translator: translator, overlay: overlay, state: state)
         }
     }
 
-    private func processSnapshot(_ snapshot: ScreenTextSnapshot) async {
-        let config = currentConfig
+    private func mergeStreams(
+        _ primary: AsyncStream<ScreenTextSnapshot>,
+        _ secondary: AsyncStream<ScreenTextSnapshot>
+    ) -> AsyncStream<ScreenTextSnapshot> {
+        AsyncStream { continuation in
+            var secondaryLatest: ScreenTextSnapshot?
+
+            Task {
+                for await snapshot in primary {
+                    continuation.yield(snapshot)
+                }
+                continuation.finish()
+            }
+
+            Task {
+                for await snapshot in secondary {
+                    secondaryLatest = snapshot
+                    // Vision snapshots are supplementary - only yield if significantly different
+                    if let last = secondaryLatest, hasSignificantChanges(snapshot, last) {
+                        continuation.yield(snapshot)
+                    }
+                }
+            }
+        }
+    }
+
+    private func processSnapshot(
+        _ snapshot: ScreenTextSnapshot,
+        translator: Translator,
+        overlay: OverlayController,
+        state: OrchestratorState
+    ) async {
+        let config = await state.config
 
         // Filter elements needing translation
         let needsTranslation = snapshot.translatableElements.filter { element in
@@ -174,59 +293,65 @@ public final class LocalizerOrchestratorImpl: LocalizerOrchestrator, @unchecked 
 
         guard !needsTranslation.isEmpty else {
             // Update overlay with existing translations
-            overlayController.showTranslations(snapshot.elements, in: snapshot.screenBounds)
+            overlay.showTranslations(snapshot.elements, in: snapshot.screenBounds)
             return
         }
 
-        // Translate in batches
+        // Apply translation delay (debounce)
+        let delay = config.translationDelay
+        if delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+        }
+
+        // Translate batch
         let texts = needsTranslation.map { $0.originalText }
 
         do {
             let translations = try await translator.translateBatch(
                 texts,
-                from: nil, // auto-detect
+                from: nil,
                 to: config.targetLanguage.rawValue
             )
 
             // Merge translations back
             var updatedElements = snapshot.elements
             for (index, element) in needsTranslation.enumerated() {
-                if index < translations.count {
-                    if let elementIndex = updatedElements.firstIndex(where: { $0.id == element.id }) {
-                        updatedElements[elementIndex] = TextElement(
-                            boundingBox: element.boundingBox,
-                            originalText: element.originalText,
-                            translatedText: translations[index],
-                            confidence: element.confidence,
-                            source: element.source,
-                            timestamp: element.timestamp
-                        )
-                    }
+                if index < translations.count,
+                   let elemIndex = updatedElements.firstIndex(where: { $0.id == element.id }) {
+                    updatedElements[elemIndex] = TextElement(
+                        boundingBox: element.boundingBox,
+                        originalText: element.originalText,
+                        translatedText: translations[index],
+                        confidence: element.confidence,
+                        source: element.source,
+                        timestamp: element.timestamp
+                    )
                 }
             }
 
-            await updateState { state in
-                state.currentSnapshot = ScreenTextSnapshot(
+            // Update state and overlay
+            await state.updateSnapshot(
+                ScreenTextSnapshot(
                     elements: updatedElements,
                     screenBounds: snapshot.screenBounds,
                     timestamp: snapshot.timestamp,
                     sourceApp: snapshot.sourceApp
-                )
-                state.translatedCount += translations.count
-                state.currentApp = snapshot.sourceApp
-            }
+                ),
+                translatedCount: translations.count
+            )
 
-            overlayController.showTranslations(updatedElements, in: snapshot.screenBounds)
+            overlay.showTranslations(updatedElements, in: snapshot.screenBounds)
 
         } catch {
             logger.error("Translation pipeline error: \(error.localizedDescription)")
-            await updateState { $0.lastError = .translationUnavailable }
+            await state.setError(.translationUnavailable)
         }
     }
 
-    private func updateState(_ block: @escaping @Sendable (inout LocalizerState) -> Void) async {
-        var state = stateSubject.value
-        block(&state)
-        stateSubject.send(state)
+    private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
+        guard let old = old else { return true }
+        if abs(new.elements.count - old.elements.count) > 5 { return true }
+        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
     }
 }

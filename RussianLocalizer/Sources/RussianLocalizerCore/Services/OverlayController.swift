@@ -2,93 +2,75 @@ import Foundation
 import SwiftUI
 import os.log
 
-/// Overlay controller for displaying translations on screen
-/// Supports multiple styles: inline, tooltip, sidebar, minimal
+/// Production-ready overlay controller with SwiftUI state management
+/// Zero-recreation updates, smooth animations, touch forwarding
 public final class OverlayControllerImpl: OverlayController, @unchecked Sendable {
     private let logger = Logger(subsystem: "com.russianlocalizer", category: "OverlayController")
 
-    private var hostingController: OverlayHostingController?
-    private var currentStyle: OverlayStyle = .inline
-    private var currentElements: [TextElement] = []
-    private var currentBounds: CGRect = .zero
+    // State holder - SwiftUI will observe changes
+    @MainActor
+    private final class OverlayState: ObservableObject {
+        @Published var elements: [TextElement] = []
+        @Published var bounds: CGRect = .zero
+        @Published var style: OverlayStyle = .inline
+        @Published var isVisible = false
+    }
 
-    // Window configuration
+    private let state = OverlayState()
     private var window: UIWindow?
+    private var hostingController: UIHostingController<OverlayRootView>?
 
     public init() {}
 
     // MARK: - OverlayController Protocol
 
     public func showTranslations(_ elements: [TextElement], in bounds: CGRect) {
-        currentElements = elements
-        currentBounds = bounds
-
         Task { @MainActor in
-            self.presentOverlay()
+            state.elements = elements
+            state.bounds = bounds
+            state.isVisible = true
+            presentOverlay()
         }
     }
 
     public func updateTranslations(_ elements: [TextElement]) {
-        currentElements = elements
-
         Task { @MainActor in
-            self.hostingController?.updateElements(elements)
+            state.elements = elements
         }
     }
 
     public func hideAll() {
         Task { @MainActor in
-            self.dismissOverlay()
+            state.isVisible = false
+            dismissOverlay()
         }
     }
 
     public func setStyle(_ style: OverlayStyle) {
-        currentStyle = style
-
         Task { @MainActor in
-            self.hostingController?.updateStyle(style)
+            state.style = style
         }
     }
 
-    // MARK: - Presentation
+    // MARK: - Window Management
 
     @MainActor
     private func presentOverlay() {
-        guard !currentElements.isEmpty else {
-            dismissOverlay()
-            return
-        }
+        guard window == nil else { return }
+        createWindow()
 
-        // Get or create window
-        if window == nil {
-            createWindow()
-        }
-
-        // Create or update hosting controller
-        if hostingController == nil {
-            let overlayView = OverlayContainerView(
-                elements: currentElements,
-                bounds: currentBounds,
-                style: currentStyle
-            )
-            hostingController = OverlayHostingController(rootView: overlayView)
-            hostingController?.view.backgroundColor = .clear
-            window?.rootViewController = hostingController
-        } else {
-            hostingController?.updateElements(currentElements)
-            hostingController?.updateBounds(currentBounds)
-            hostingController?.updateStyle(currentStyle)
-        }
-
+        let rootView = OverlayRootView(state: state)
+        hostingController = UIHostingController(rootView: rootView)
+        hostingController?.view.backgroundColor = .clear
+        window?.rootViewController = hostingController
         window?.isHidden = false
-        logger.debug("Overlay presented with \(self.currentElements.count) elements, style: \(self.currentStyle.rawValue)")
     }
 
     @MainActor
     private func dismissOverlay() {
         window?.isHidden = true
+        window = nil
         hostingController = nil
-        logger.debug("Overlay dismissed")
     }
 
     @MainActor
@@ -101,115 +83,149 @@ public final class OverlayControllerImpl: OverlayController, @unchecked Sendable
         }
 
         let newWindow = UIWindow(windowScene: scene)
-        newWindow.windowLevel = .alert + 1 // Above normal content
+        newWindow.windowLevel = .alert + 100 // Above system alerts
         newWindow.backgroundColor = .clear
-        newWindow.isUserInteractionEnabled = false // Pass touches through
+        newWindow.isUserInteractionEnabled = false // Touch forwarding
         newWindow.frame = scene.coordinateSpace.bounds
-
-        self.window = newWindow
+        window = newWindow
     }
 }
 
-// MARK: - Overlay Views
+// MARK: - Root View (State-driven, zero recreation)
 
-/// Container view that manages different overlay styles
-private struct OverlayContainerView: View {
-    let elements: [TextElement]
-    let bounds: CGRect
-    let style: OverlayStyle
+private struct OverlayRootView: View {
+    @ObservedObject var state: OverlayControllerImpl.OverlayState
 
     var body: some View {
-        ZStack {
-            // Invisible background to capture layout bounds
-            Color.clear
+        Group {
+            if state.isVisible && !state.elements.isEmpty {
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .allowsHitTesting(false)
 
-            switch style {
-            case .inline:
-                InlineOverlayView(elements: elements, screenBounds: bounds)
-            case .tooltip:
-                TooltipOverlayView(elements: elements, screenBounds: bounds)
-            case .sidebar:
-                SidebarOverlayView(elements: elements, screenBounds: bounds)
-            case .minimal:
-                MinimalOverlayView(elements: elements, screenBounds: bounds)
+                    switch state.style {
+                    case .inline:
+                        InlineOverlay(elements: state.elements, screenBounds: state.bounds)
+                    case .tooltip:
+                        TooltipOverlay(elements: state.elements, screenBounds: state.bounds)
+                    case .sidebar:
+                        SidebarOverlay(elements: state.elements, screenBounds: state.bounds)
+                    case .minimal:
+                        MinimalOverlay(elements: state.elements, screenBounds: state.bounds)
+                    }
+                }
+                .ignoresSafeArea()
+                .transition(.opacity.animation(.easeInOut(duration: 0.15)))
             }
         }
-        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.15), value: state.isVisible)
+        .animation(.easeInOut(duration: 0.15), value: state.style)
     }
 }
 
-/// Inline overlay - replaces text visually in-place
-private struct InlineOverlayView: View {
+// MARK: - Inline Overlay
+
+private struct InlineOverlay: View {
     let elements: [TextElement]
     let screenBounds: CGRect
 
     var body: some View {
-        ForEach(elements) { element in
-            if element.isTranslated {
-                Text(element.displayText)
-                    .font(.system(size: estimateFontSize(for: element)))
-                    .foregroundColor(.primary)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color(.systemBackground).opacity(0.95))
-                            .shadow(radius: 2)
-                    )
-                    .padding(2)
-                    .position(
-                        x: element.boundingBox.midX,
-                        y: element.boundingBox.midY
-                    )
-                    .frame(
-                        width: element.boundingBox.width,
-                        height: element.boundingBox.height,
-                        alignment: .center
-                    )
-                    .clipped()
-            }
+        ForEach(elements.filter(\.isTranslated)) { element in
+            InlineTranslationView(element: element)
+                .position(
+                    x: element.boundingBox.midX,
+                    y: element.boundingBox.midY
+                )
         }
-    }
-
-    private func estimateFontSize(for element: TextElement) -> CGFloat {
-        let height = element.boundingBox.height
-        let textLength = element.displayText.count
-        // Rough estimation based on bounding box
-        return max(min(height * 0.8, 24), 10)
     }
 }
 
-/// Tooltip overlay - shows translation on hover/tap
-private struct TooltipOverlayView: View {
+private struct InlineTranslationView: View {
+    let element: TextElement
+
+    var body: some View {
+        Text(element.displayText)
+            .font(.system(size: fontSize(for: element), weight: .regular, design: .rounded))
+            .foregroundStyle(.primary)
+            .lineLimit(maxLines(for: element))
+            .minimumScaleFactor(0.5)
+            .frame(width: element.boundingBox.width, height: element.boundingBox.height, alignment: .center)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+            )
+            .padding(2)
+            .clipped()
+    }
+
+    private func fontSize(for element: TextElement) -> CGFloat {
+        let h = element.boundingBox.height
+        return max(min(h * 0.85, 28), 10)
+    }
+
+    private func maxLines(for element: TextElement) -> Int {
+        max(Int(element.boundingBox.height / fontSize(for: element)), 1)
+    }
+}
+
+// MARK: - Tooltip Overlay
+
+private struct TooltipOverlay: View {
     let elements: [TextElement]
     let screenBounds: CGRect
 
-    @State private var visibleElement: TextElement?
+    var body: some View {
+        ForEach(elements.filter(\.isTranslated)) { element in
+            TooltipHitArea(element: element, screenBounds: screenBounds)
+        }
+    }
+}
+
+private struct TooltipHitArea: View {
+    let element: TextElement
+    let screenBounds: CGRect
+
+    @State private var isVisible = false
+    @State private var showTimer: Task<Void, Never>?
 
     var body: some View {
-        ForEach(elements) { element in
-            if element.isTranslated {
-                // Invisible hit area over original text
-                Color.clear
-                    .frame(width: element.boundingBox.width, height: element.boundingBox.height)
-                    .position(
-                        x: element.boundingBox.midX,
-                        y: element.boundingBox.midY
-                    )
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.2)) {
-                            visibleElement = visibleElement?.id == element.id ? nil : element
-                        }
-                    }
-                    .onLongPressGesture(minimumDuration: 0.3) {
-                        withAnimation(.spring(response: 0.2)) {
-                            visibleElement = visibleElement?.id == element.id ? nil : element
-                        }
-                    }
+        Color.clear
+            .frame(width: element.boundingBox.width, height: element.boundingBox.height)
+            .position(x: element.boundingBox.midX, y: element.boundingBox.midY)
+            .onTapGesture { toggleTooltip() }
+            .onLongPressGesture(minimumDuration: 0.25) { toggleTooltip() }
+            .onHover { hovering in
+                if hovering { showTooltip() } else { scheduleHide() }
             }
+            .overlay {
+                if isVisible {
+                    TooltipBubble(element: element, screenBounds: screenBounds)
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        .zIndex(1)
+                }
+            }
+    }
+
+    private func toggleTooltip() {
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+            isVisible.toggle()
         }
-        .overlay {
-            if let visible = visibleElement {
-                TooltipBubble(element: visible, screenBounds: screenBounds)
-                    .transition(.scale.combined(with: .opacity))
+        if isVisible { scheduleHide() }
+    }
+
+    private func showTooltip() {
+        showTimer?.cancel()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { isVisible = true }
+    }
+
+    private func scheduleHide() {
+        showTimer?.cancel()
+        showTimer = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled {
+                await MainActor.run { withAnimation { isVisible = false } }
             }
         }
     }
@@ -220,221 +236,221 @@ private struct TooltipBubble: View {
     let screenBounds: CGRect
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
             Text(element.originalText)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .truncationMode(.tail)
+
+            Divider().padding(.horizontal, -4)
 
             Text(element.displayText)
-                .font(.body)
-                .foregroundColor(.primary)
-                .fontWeight(.medium)
-                .lineLimit(3)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(4)
+                .multilineTextAlignment(.center)
         }
-        .padding(12)
+        .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(.systemBackground))
-                .shadow(color: .black.opacity(0.2), radius: 8, x: 0, y: 4)
+            RoundedRectangle(cornerRadius: 14)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.15), radius: 10, x: 0, y: 4)
         )
+        .frame(maxWidth: 300)
         .position(
             x: min(max(element.boundingBox.midX, 60), screenBounds.width - 60),
-            y: element.boundingBox.minY - 60
+            y: max(element.boundingBox.minY - 50, 60)
         )
-        .onTapGesture {
-            // Dismiss on tap outside
-        }
     }
 }
 
-/// Sidebar overlay - floating panel with all translations
-private struct SidebarOverlayView: View {
+// MARK: - Sidebar Overlay
+
+private struct SidebarOverlay: View {
     let elements: [TextElement]
     let screenBounds: CGRect
 
     @State private var isExpanded = true
 
-    var translatedElements: [TextElement] {
-        elements.filter { $0.isTranslated }
+    private var translated: [TextElement] {
+        elements.filter(\.isTranslated)
     }
 
     var body: some View {
         HStack(spacing: 0) {
             if isExpanded {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Header
-                    HStack {
-                        Text("Translations")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-
-                        Spacer()
-
-                        Button(action: { withAnimation { isExpanded = false } }) {
-                            Image(systemName: "chevron.left")
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .padding()
-                    .background(Color(.systemBackground))
-
-                    Divider()
-
-                    // Translation list
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(translatedElements) { element in
-                                TranslationRow(element: element)
-                            }
-                        }
-                        .padding()
-                    }
-                    .background(Color(.systemBackground))
-                }
-                .frame(width: min(300, screenBounds.width * 0.8))
-                .background(Color(.systemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .shadow(color: .black.opacity(0.2), radius: 16, x: 0, y: 8)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                expandedSidebar
             } else {
-                Button(action: { withAnimation { isExpanded = true } }) {
-                    Image(systemName: "text.bubble.fill")
-                        .font(.title2)
-                        .foregroundColor(.white)
-                        .padding(12)
-                        .background(Circle().fill(Color.accentColor))
-                        .shadow(radius: 4)
-                }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                collapsedSidebar
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .padding(.trailing, 16)
         .padding(.vertical, 100)
     }
+
+    private var expandedSidebar: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                Text("Translations (\(translated.count))")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button { withAnimation(.spring()) { isExpanded = false } } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+            .background(.regularMaterial)
+
+            Divider()
+
+            // List
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(translated) { element in
+                        TranslationSidebarRow(element: element)
+                    }
+                }
+                .padding()
+            }
+            .background(.regularMaterial)
+        }
+        .frame(width: min(320, screenBounds.width * 0.85))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.15), radius: 16, x: 0, y: 8)
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
+    private var collapsedSidebar: some View {
+        Button { withAnimation(.spring()) { isExpanded = true } } label: {
+            Image(systemName: "text.bubble.fill")
+                .font(.title2)
+                .foregroundStyle(.white)
+                .padding(14)
+                .background(Circle().fill(.blue.gradient))
+                .shadow(radius: 6)
+        }
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
 }
 
-private struct TranslationRow: View {
+private struct TranslationSidebarRow: View {
     let element: TextElement
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(element.originalText)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
 
             Text(element.displayText)
                 .font(.body)
-                .foregroundColor(.primary)
-                .lineLimit(2)
+                .foregroundStyle(.primary)
+                .lineLimit(3)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Minimal overlay - small indicator, tap to expand
-private struct MinimalOverlayView: View {
+// MARK: - Minimal Overlay
+
+private struct MinimalOverlay: View {
     let elements: [TextElement]
     let screenBounds: CGRect
 
-    @State private var showTooltip = false
-    @State private var selectedElement: TextElement?
+    @State private var showDetail = false
+    @State private var selected: TextElement?
 
-    var translatedCount: Int {
-        elements.filter { $0.isTranslated }.count
-    }
+    private var translated: [TextElement] { elements.filter(\.isTranslated) }
 
     var body: some View {
-        if translatedCount > 0 {
-            Button(action: {
-                withAnimation(.spring(response: 0.3)) {
-                    showTooltip.toggle()
+        if !translated.isEmpty {
+            // Floating indicator
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    selected = translated.first
+                    showDetail = true
                 }
-            }) {
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "translate")
-                        .font(.caption)
-                    Text("\(translatedCount)")
+                        .font(.caption.weight(.semibold))
+                    Text("\(translated.count)")
                         .font(.caption.weight(.medium))
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.accentColor))
-                .shadow(color: .black.opacity(0.2), radius: 4, x: 0, y: 2)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(.blue.gradient))
+                .shadow(color: .black.opacity(0.2), radius: 6, x: 0, y: 3)
             }
-            .position(x: screenBounds.width - 50, y: 50)
+            .position(x: screenBounds.width - 60, y: 60)
             .transition(.scale.combined(with: .opacity))
 
-            if showTooltip, let element = elements.filter({ $0.isTranslated }).first {
-                MinimalTooltip(element: element, screenBounds: screenBounds) {
-                    withAnimation(.spring(response: 0.3)) {
-                        showTooltip = false
+            // Detail tooltip
+            if showDetail, let element = selected {
+                MinimalDetailView(
+                    element: element,
+                    screenBounds: screenBounds,
+                    onDismiss: {
+                        withAnimation(.spring()) { showDetail = false }
+                        selected = nil
                     }
-                }
-                .transition(.opacity.combined(with: .scale))
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .zIndex(1)
             }
         }
     }
 }
 
-private struct MinimalTooltip: View {
+private struct MinimalDetailView: View {
     let element: TextElement
     let screenBounds: CGRect
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Translation")
+                Label("Translation", systemImage: "text.bubble.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.secondary)
-
+                    .foregroundStyle(.secondary)
                 Spacer()
-
                 Button(action: onDismiss) {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.secondary)
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
                 }
             }
 
-            Text(element.originalText)
-                .font(.body)
-                .foregroundColor(.primary)
-                .lineLimit(2)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(element.originalText)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
 
-            Divider()
+                Divider()
 
-            Text(element.displayText)
-                .font(.body.weight(.medium))
-                .foregroundColor(.primary)
-                .lineLimit(3)
+                Text(element.displayText)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(4)
+            }
         }
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.systemBackground))
+                .fill(.regularMaterial)
                 .shadow(color: .black.opacity(0.2), radius: 12, x: 0, y: 6)
         )
-        .frame(maxWidth: 280)
-        .position(x: screenBounds.width - 180, y: 120)
-    }
-}
-
-// MARK: - Hosting Controller
-
-private final class OverlayHostingController: UIHostingController<OverlayContainerView> {
-    func updateElements(_ elements: [TextElement]) {
-        rootView = OverlayContainerView(elements: elements, bounds: rootView.bounds, style: rootView.style)
-    }
-
-    func updateBounds(_ bounds: CGRect) {
-        rootView = OverlayContainerView(elements: rootView.elements, bounds: bounds, style: rootView.style)
-    }
-
-    func updateStyle(_ style: OverlayStyle) {
-        rootView = OverlayContainerView(elements: rootView.elements, bounds: rootView.bounds, style: style)
+        .frame(maxWidth: 300)
+        .position(x: screenBounds.width - 180, y: 140)
     }
 }

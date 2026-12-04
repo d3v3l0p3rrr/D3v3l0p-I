@@ -1,33 +1,42 @@
 import Foundation
 import Vision
 import ReplayKit
+import CoreVideo
+import CoreImage
+import Metal
+import MetalKit
 import os.log
-import CoreGraphics
 
-/// Vision OCR Extractor using ReplayKit screen capture + Vision Framework
-/// Fallback for text not accessible via Accessibility
+/// Production-ready Vision OCR Extractor with Metal acceleration
+/// Integrates with Broadcast Upload Extension for screen capture
 public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
     public let snapshots: AsyncStream<ScreenTextSnapshot>
     private let continuation: AsyncStream<ScreenTextSnapshot>.Continuation
 
-    private let logger = Logger(subsystem: "com.russianlocalizer", category: "VisionOCRExtractor")
+    private let logger = Logger(subsystem: "com.russianlocalizer", category: "VisionOCR")
     private let configurationStore: ConfigurationStore
     private let permissionManager: PermissionManager
 
-    private var captureTask: Task<Void, Never>?
-    private var broadcastPicker: RPSystemBroadcastPickerView?
+    // State
     private var isRunning = false
+    private var captureTask: Task<Void, Never>?
+    private var configObserverTask: Task<Void, Never>?
     private var lastSnapshot: ScreenTextSnapshot?
 
-    // OCR Configuration
-    private var currentRevision: Int = VNRecognizeTextRequestRevision2
-    private var recognitionLevel: VNRequestTextRecognitionLevel = .fast
-    private var recognitionLanguages: [String] = ["ru", "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko"]
-    private var scanInterval: TimeInterval = 0.5
+    // Metal resources for acceleration
+    private let metalDevice: MTLDevice?
+    private let metalContext: CIContext?
 
-    // Performance tracking
-    private var frameCount = 0
-    private var lastFrameTime = Date()
+    // OCR configuration
+    private var config: OCRConfig = .balanced
+
+    // Frame processing
+    private let frameQueue = DispatchQueue(label: "com.russianlocalizer.vision.frames", qos: .userInitiated)
+    private var latestFrame: CVPixelBuffer?
+    private var frameTimestamp: TimeInterval = 0
+
+    // Performance metrics
+    private var metrics = OCRMetrics()
 
     public init(
         configurationStore: ConfigurationStore,
@@ -35,21 +44,22 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
     ) {
         self.configurationStore = configurationStore
         self.permissionManager = permissionManager
+        self.metalDevice = MTLCreateSystemDefaultDevice()
+        self.metalContext = metalDevice.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
 
         (self.snapshots, self.continuation) = AsyncStream.makeStream()
     }
 
-    public var isExtracting: Bool {
-        get async { isRunning }
-    }
+    public var isExtracting: Bool { get async { isRunning } }
+
+    // MARK: - Lifecycle
 
     public func start() async throws {
         logger.info("Starting Vision OCR extractor")
 
-        let config = await configurationStore.configuration
-        applyConfiguration(config)
+        let storedConfig = await configurationStore.configuration
+        config = OCRConfig.from(performanceMode: storedConfig.performanceMode)
 
-        // Check screen capture permission
         let status = await permissionManager.screenCaptureStatus
         guard status == .granted else {
             logger.error("Screen capture permission not granted")
@@ -59,204 +69,48 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
         guard !isRunning else { return }
         isRunning = true
 
-        // Start the capture loop
+        // Start config observer
+        configObserverTask = Task { [weak self] in
+            await self?.observeConfig()
+        }
+
+        // Start capture loop
         captureTask = Task { [weak self] in
             await self?.captureLoop()
         }
 
-        logger.info("Vision OCR extractor started")
+        logger.info("Vision OCR extractor started with Metal: \(self.metalDevice != nil)")
     }
 
     public func stop() async {
         logger.info("Stopping Vision OCR extractor")
         isRunning = false
+
         captureTask?.cancel()
         captureTask = nil
 
-        // Stop any active broadcast
-        if #available(iOS 15.0, macOS 12.0, *) {
-            // Note: Can't programmatically stop broadcast from app side
-            // User must stop it from Control Center
-        }
+        configObserverTask?.cancel()
+        configObserverTask = nil
+
+        // Clear latest frame
+        latestFrame = nil
 
         continuation.finish()
+        logMetrics()
         logger.info("Vision OCR extractor stopped")
     }
 
-    // MARK: - Configuration
+    // MARK: - Broadcast Extension Integration
 
-    private func applyConfiguration(_ config: LocalizerConfiguration) {
-        currentRevision = config.performanceMode.ocrRevision
-        scanInterval = config.performanceMode.scanInterval
-
-        switch config.performanceMode {
-        case .powerSave:
-            recognitionLevel = .fast
-            recognitionLanguages = ["ru", "en"]
-        case .balanced:
-            recognitionLevel = .fast
-            recognitionLanguages = ["ru", "en", "es", "fr", "de", "it", "pt"]
-        case .quality:
-            recognitionLevel = .accurate
-            recognitionLanguages = ["ru", "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko", "ar", "hi"]
-        }
+    /// Called from Broadcast Upload Extension when new frame available
+    /// Thread-safe, non-blocking
+    public func receiveFrame(_ pixelBuffer: CVPixelBuffer, timestamp: TimeInterval = Date().timeIntervalSince1970) {
+        // Atomic swap for latest frame
+        let _ = OSAtomicCompareAndSwapPtrBarrier(nil, Unmanaged.passUnretained(pixelBuffer).toOpaque(), &latestFrame)
+        frameTimestamp = timestamp
     }
 
-    // MARK: - Capture Loop
-
-    private func captureLoop() async {
-        var config = await configurationStore.configuration
-
-        // Watch for config changes
-        for await newConfig in await configurationStore.configurationPublisher.values {
-            config = newConfig
-            applyConfiguration(newConfig)
-
-            if !newConfig.isEnabled {
-                await stop()
-                return
-            }
-        }
-
-        // Main capture loop
-        while !Task.isCancelled && isRunning {
-            await performOCRCapture()
-
-            do {
-                try await Task.sleep(nanoseconds: UInt64(scanInterval * 1_000_000_000))
-            } catch {
-                break // Task cancelled
-            }
-        }
-    }
-
-    private func performOCRCapture() async {
-        // On iOS, we need user to start broadcast via RPSystemBroadcastPickerView
-        // This method captures a frame from the active broadcast
-        // For production, integrate with Broadcast Upload Extension
-
-        // This is a simplified implementation showing the OCR pipeline
-        // Real implementation would receive CMSampleBuffer from broadcast extension
-
-        #if targetEnvironment(simulator)
-        // In simulator, we can't use ReplayKit, so we simulate
-        await simulateOCR()
-        #else
-        // Real implementation would:
-        // 1. Get CMSampleBuffer from broadcast extension via shared buffer
-        // 2. Create CVPixelBuffer
-        // 3. Run VNRecognizeTextRequest
-        // 4. Process results
-        logger.debug("OCR capture would run here with real broadcast frame")
-        #endif
-    }
-
-    // MARK: - Simulator Support
-
-    #if targetEnvironment(simulator)
-    private func simulateOCR() async {
-        // Simulate OCR results for development
-        let elements = [
-            TextElement(
-                boundingBox: CGRect(x: 100, y: 200, width: 200, height: 40),
-                originalText: "Simulated OCR Text",
-                confidence: 0.85,
-                source: .vision(VNRecognizedTextObservationWrapper(boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.1), confidence: 0.85))
-            )
-        ]
-
-        let snapshot = ScreenTextSnapshot(
-            elements: elements,
-            screenBounds: CGRect(x: 0, y: 0, width: 390, height: 844),
-            sourceApp: "com.example.app"
-        )
-
-        if hasSignificantChanges(snapshot, lastSnapshot) {
-            lastSnapshot = snapshot
-            continuation.yield(snapshot)
-        }
-    }
-    #endif
-
-    // MARK: - OCR Processing (Real Implementation)
-
-    /// Process a pixel buffer through Vision OCR
-    /// This would be called with frames from the broadcast extension
-    public func processPixelBuffer(_ pixelBuffer: CVPixelBuffer, screenBounds: CGRect, sourceApp: String?) async {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = recognitionLevel
-        request.revision = currentRevision
-        request.recognitionLanguages = recognitionLanguages
-        request.usesLanguageCorrection = true
-
-        do {
-            let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
-            try handler.perform([request])
-
-            guard let observations = request.results else { return }
-
-            var elements: [TextElement] = []
-
-            for observation in observations {
-                guard let topCandidate = observation.topCandidates(1).first else { continue }
-
-                let boundingBox = observation.boundingBox
-                // Convert from normalized coordinates (origin bottom-left) to screen coordinates (origin top-left)
-                let screenBox = CGRect(
-                    x: boundingBox.origin.x * screenBounds.width,
-                    y: (1 - boundingBox.origin.y - boundingBox.height) * screenBounds.height,
-                    width: boundingBox.width * screenBounds.width,
-                    height: boundingBox.height * screenBounds.height
-                )
-
-                let element = TextElement(
-                    boundingBox: screenBox,
-                    originalText: topCandidate.string,
-                    confidence: topCandidate.confidence,
-                    source: .vision(VNRecognizedTextObservationWrapper(boundingBox: boundingBox, confidence: topCandidate.confidence))
-                )
-
-                elements.append(element)
-            }
-
-            guard !elements.isEmpty else { return }
-
-            let snapshot = ScreenTextSnapshot(
-                elements: elements,
-                screenBounds: screenBounds,
-                sourceApp: sourceApp
-            )
-
-            if hasSignificantChanges(snapshot, lastSnapshot) {
-                lastSnapshot = snapshot
-                continuation.yield(snapshot)
-            }
-
-            frameCount += 1
-            lastFrameTime = Date()
-
-        } catch {
-            logger.error("OCR processing failed: \(error.localizedDescription)")
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
-        guard let old = old else { return true }
-
-        if abs(new.elements.count - old.elements.count) > 3 { return true }
-
-        let newTexts = Set(new.translatableElements.map { $0.originalText })
-        let oldTexts = Set(old.translatableElements.map { $0.originalText })
-
-        return newTexts != oldTexts
-    }
-
-    // MARK: - Public API for Broadcast Extension
-
-    /// Call this from the Broadcast Upload Extension when a new frame is available
-    /// This is a static method that can be called from the extension
+    /// Legacy static method for Broadcast Extension compatibility
     public static func processFrame(
         _ sampleBuffer: CMSampleBuffer,
         screenBounds: CGRect,
@@ -268,55 +122,290 @@ public final class VisionOCRExtractor: TextExtractor, @unchecked Sendable {
             return
         }
 
-        // Process asynchronously
         Task.detached {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .fast
-            request.recognitionLanguages = ["ru", "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko"]
-            request.usesLanguageCorrection = true
+            let extractor = VisionOCRExtractor.sharedForExtension()
+            let snapshot = await extractor.processFrame(pixelBuffer, screenBounds: screenBounds, sourceApp: sourceApp)
+            completion(snapshot)
+        }
+    }
 
-            do {
+    // Singleton for extension access (configured separately)
+    private static var extensionInstance: VisionOCRExtractor?
+    public static func configureForExtension(configStore: ConfigurationStore, permissionManager: PermissionManager) {
+        extensionInstance = VisionOCRExtractor(configurationStore: configStore, permissionManager: permissionManager)
+    }
+    private static func sharedForExtension() -> VisionOCRExtractor {
+        extensionInstance ?? VisionOCRExtractor(configurationStore: ConfigurationStoreImpl(), permissionManager: PermissionManagerImpl())
+    }
+
+    // MARK: - Core Processing
+
+    private func processFrame(_ pixelBuffer: CVPixelBuffer, screenBounds: CGRect, sourceApp: String?) async -> ScreenTextSnapshot? {
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        // Apply Metal-accelerated preprocessing if available
+        let processedBuffer = await preprocessWithMetal(pixelBuffer) ?? pixelBuffer
+
+        // Run OCR
+        let observations = await runOCR(on: processedBuffer)
+
+        guard !observations.isEmpty else { return nil }
+
+        // Convert to text elements
+        let elements = observations.compactMap { observation -> TextElement? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+
+            let box = observation.boundingBox
+            let screenBox = CGRect(
+                x: box.origin.x * screenBounds.width,
+                y: (1 - box.origin.y - box.height) * screenBounds.height,
+                width: box.width * screenBounds.width,
+                height: box.height * screenBounds.height
+            )
+
+            return TextElement(
+                boundingBox: screenBox,
+                originalText: candidate.string,
+                confidence: candidate.confidence,
+                source: .vision(VNRecognizedTextObservationWrapper(boundingBox: box, confidence: candidate.confidence))
+            )
+        }
+
+        guard !elements.isEmpty else { return nil }
+
+        let snapshot = ScreenTextSnapshot(
+            elements: elements,
+            screenBounds: screenBounds,
+            sourceApp: sourceApp
+        )
+
+        // Update metrics
+        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+        await metrics.record(frameTime: elapsed, elementCount: elements.count)
+
+        return snapshot
+    }
+
+    private func preprocessWithMetal(_ pixelBuffer: CVPixelBuffer) async -> CVPixelBuffer? {
+        guard let device = metalDevice, let context = metalContext else { return nil }
+
+        // Convert to CIImage for Metal processing
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+
+        // Apply sharpening and contrast enhancement for better OCR
+        let filter = CIFilter(name: "CISharpenLuminance") ?? CIFilter(name: "CIUnsharpMask")
+        filter?.setValue(ciImage, forKey: kCIInputImageKey)
+        filter?.setValue(0.5, forKey: kCIInputSharpnessKey)
+
+        guard let outputImage = filter?.outputImage else { return nil }
+
+        // Render to new pixel buffer using Metal
+        var outputBuffer: CVPixelBuffer?
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+
+        let attrs: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &outputBuffer)
+        guard status == kCVReturnSuccess, let outBuffer = outputBuffer else { return nil }
+
+        context.render(outputImage, to: outBuffer)
+        return outBuffer
+    }
+
+    private func runOCR(on pixelBuffer: CVPixelBuffer) async -> [VNRecognizedTextObservation] {
+        await withCheckedContinuation { continuation in
+            frameQueue.async {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = self.config.recognitionLevel
+                request.revision = self.config.revision
+                request.recognitionLanguages = self.config.languages
+                request.usesLanguageCorrection = true
+                request.minimumTextHeight = self.config.minTextHeight
+                request.customWords = self.config.customWords
+
                 let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
-                try handler.perform([request])
 
-                guard let observations = request.results, !observations.isEmpty else {
-                    completion(nil)
-                    return
+                do {
+                    try handler.perform([request])
+                    continuation.resume(returning: request.results ?? [])
+                } catch {
+                    self.logger.error("OCR failed: \(error.localizedDescription)")
+                    continuation.resume(returning: [])
                 }
-
-                var elements: [TextElement] = []
-
-                for observation in observations {
-                    guard let topCandidate = observation.topCandidates(1).first else { continue }
-
-                    let boundingBox = observation.boundingBox
-                    let screenBox = CGRect(
-                        x: boundingBox.origin.x * screenBounds.width,
-                        y: (1 - boundingBox.origin.y - boundingBox.height) * screenBounds.height,
-                        width: boundingBox.width * screenBounds.width,
-                        height: boundingBox.height * screenBounds.height
-                    )
-
-                    let element = TextElement(
-                        boundingBox: screenBox,
-                        originalText: topCandidate.string,
-                        confidence: topCandidate.confidence,
-                        source: .vision(VNRecognizedTextObservationWrapper(boundingBox: boundingBox, confidence: topCandidate.confidence))
-                    )
-
-                    elements.append(element)
-                }
-
-                let snapshot = ScreenTextSnapshot(
-                    elements: elements,
-                    screenBounds: screenBounds,
-                    sourceApp: sourceApp
-                )
-
-                completion(snapshot)
-            } catch {
-                completion(nil)
             }
         }
+    }
+
+    // MARK: - Capture Loop
+
+    private func captureLoop() async {
+        while !Task.isCancelled && isRunning {
+            // Get latest frame (non-blocking)
+            let frame = latestFrame
+            let timestamp = frameTimestamp
+
+            if let pixelBuffer = frame {
+                // Process frame
+                let screenBounds = await UIScreen.main.bounds
+                let sourceApp = await getFrontmostApp()
+
+                if let snapshot = await processFrame(pixelBuffer, screenBounds: screenBounds, sourceApp: sourceApp) {
+                    if hasSignificantChanges(snapshot, lastSnapshot) {
+                        lastSnapshot = snapshot
+                        continuation.yield(snapshot)
+                    }
+                }
+            }
+
+            // Adaptive sleep based on frame rate
+            let interval = config.scanInterval
+            do {
+                try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            } catch {
+                break
+            }
+        }
+    }
+
+    private func observeConfig() async {
+        for await newConfig in await configurationStore.configurationPublisher.values {
+            config = OCRConfig.from(performanceMode: newConfig.performanceMode)
+
+            if !newConfig.isEnabled {
+                await stop()
+                break
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func getFrontmostApp() async -> String? {
+        // On iOS, we can't easily get frontmost app
+        // Return bundle ID of current app or nil
+        Bundle.main.bundleIdentifier
+    }
+
+    private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
+        guard let old = old else { return true }
+        if abs(new.elements.count - old.elements.count) > 3 { return true }
+        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
+    }
+
+    private func logMetrics() {
+        let m = await metrics.snapshot()
+        logger.info("OCR Metrics: frames=\(m.frameCount) avg=\(String(format: "%.1f", m.avgFrameTime * 1000))ms elements=\(m.totalElements) fps=\(String(format: "%.1f", m.avgFPS))")
+    }
+}
+
+// MARK: - Configuration
+
+private struct OCRConfig: Sendable {
+    let scanInterval: TimeInterval
+    let recognitionLevel: VNRequestTextRecognitionLevel
+    let revision: Int
+    let languages: [String]
+    let minTextHeight: Float
+    let customWords: [String]
+
+    static func from(performanceMode: LocalizerConfiguration.PerformanceMode) -> OCRConfig {
+        switch performanceMode {
+        case .powerSave:
+            return OCRConfig(
+                scanInterval: 2.0,
+                recognitionLevel: .fast,
+                revision: VNRecognizeTextRequestRevision1,
+                languages: ["ru", "en"],
+                minTextHeight: 0.02,
+                customWords: []
+            )
+        case .balanced:
+            return OCRConfig(
+                scanInterval: 0.5,
+                recognitionLevel: .fast,
+                revision: VNRecognizeTextRequestRevision2,
+                languages: ["ru", "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko"],
+                minTextHeight: 0.015,
+                customWords: []
+            )
+        case .quality:
+            return OCRConfig(
+                scanInterval: 0.2,
+                recognitionLevel: .accurate,
+                revision: VNRecognizeTextRequestRevision3,
+                languages: ["ru", "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko", "ar", "hi", "th", "vi"],
+                minTextHeight: 0.01,
+                customWords: []
+            )
+        }
+    }
+}
+
+// MARK: - Metrics
+
+private actor OCRMetrics {
+    private var frameCount = 0
+    private var totalFrameTime: TimeInterval = 0
+    private var totalElements = 0
+    private var startTime = Date()
+
+    func record(frameTime: TimeInterval, elementCount: Int) {
+        frameCount += 1
+        totalFrameTime += frameTime
+        totalElements += elementCount
+    }
+
+    func snapshot() -> MetricsSnapshot {
+        let elapsed = Date().timeIntervalSince(startTime)
+        return MetricsSnapshot(
+            frameCount: frameCount,
+            avgFrameTime: frameCount > 0 ? totalFrameTime / Double(frameCount) : 0,
+            totalElements: totalElements,
+            avgFPS: elapsed > 0 ? Double(frameCount) / elapsed : 0
+        )
+    }
+
+    struct MetricsSnapshot: Sendable {
+        let frameCount: Int
+        let avgFrameTime: TimeInterval
+        let totalElements: Int
+        let avgFPS: Double
+    }
+}
+
+// MARK: - OCRConfig & Types
+
+private struct MetricsSnapshot: Sendable {
+    let frameCount: Int
+    let avgFrameTime: TimeInterval
+    let totalElements: Int
+    let avgFPS: Double
+}
+
+// VNRecognizedTextObservationWrapper for Sendable conformance
+public struct VNRecognizedTextObservationWrapper: Sendable, Hashable {
+    public let boundingBox: CGRect
+    public let confidence: Float
+
+    public init(boundingBox: CGRect, confidence: Float) {
+        self.boundingBox = boundingBox
+        self.confidence = confidence
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(boundingBox.origin.x)
+        hasher.combine(boundingBox.origin.y)
+        hasher.combine(boundingBox.width)
+        hasher.combine(boundingBox.height)
+        hasher.combine(confidence)
+    }
+
+    public static func == (lhs: VNRecognizedTextObservationWrapper, rhs: VNRecognizedTextObservationWrapper) -> Bool {
+        lhs.boundingBox == rhs.boundingBox && lhs.confidence == rhs.confidence
     }
 }

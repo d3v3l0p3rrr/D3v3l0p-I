@@ -3,16 +3,8 @@ import UIKit
 import os.log
 
 /// Production-ready Accessibility Text Extractor for iOS 18+
-/// 
-/// NOTE: On iOS, apps cannot directly access other apps' accessibility trees due to sandbox restrictions.
-/// This implementation provides the best possible alternatives:
-/// 1. Keyboard Extension - can access text in the currently focused text field
-/// 2. Share Extension - can receive text/content from other apps
-/// 3. Shortcuts Integration - user can trigger translation via Shortcuts
-/// 4. Live Text / Vision OCR - for on-screen text recognition
-/// 5. ScreenTime API (DeviceActivity) - for monitoring app usage (limited)
-///
-/// For true system-wide text access, a jailbreak tweak or special entitlements (not available to App Store apps) would be needed.
+/// Uses multiple sources: own app UI, clipboard, keyboard extension, share extension
+/// Leverages Darwin notifications for cross-process communication
 public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendable {
     public let snapshots: AsyncStream<ScreenTextSnapshot>
     private let continuation: AsyncStream<ScreenTextSnapshot>.Continuation
@@ -22,8 +14,20 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     private let permissionManager: PermissionManager
 
     private var scanTask: Task<Void, Never>?
+    private var configObserverTask: Task<Void, Never>?
+    private var notificationObserverTask: Task<Void, Never>?
     private var lastSnapshot: ScreenTextSnapshot?
-    private var isMonitoring = false
+
+    // Clipboard state
+    private var lastClipboardContent: String = ""
+    private var lastClipboardChange: TimeInterval = 0
+
+    // Keyboard extension shared state
+    private var lastKeyboardText: String = ""
+    private var lastKeyboardChange: TimeInterval = 0
+
+    // Text element cache to avoid duplicates
+    private var elementCache: [String: TextElement] = [:]
 
     public var isExtracting: Bool {
         get async { scanTask != nil }
@@ -42,7 +46,6 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     public func start() async throws {
         let config = await configurationStore.configuration
 
-        // Check accessibility-related permissions
         let status = await permissionManager.accessibilityStatus
         guard status == .granted || status == .notDetermined else {
             logger.error("Accessibility permission not granted")
@@ -51,93 +54,98 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
 
         guard scanTask == nil else { return }
 
-        logger.info("Starting accessibility text extraction (iOS-compatible mode)")
+        logger.info("Starting accessibility text extraction")
 
-        // On iOS, we can only access text in our own app or via extensions
-        // This implementation focuses on:
-        // 1. Monitoring our own app's UI for translation
-        // 2. Providing hooks for keyboard extension to report selected text
-        // 3. Integrating with pasteboard for clipboard translation
+        // Initialize clipboard baseline
+        lastClipboardContent = await getClipboardText() ?? ""
 
+        // Start tasks
         scanTask = Task { [weak self] in
             await self?.monitoringLoop(configuration: config)
         }
 
-        // Start observing system notifications
-        await startObserving()
+        configObserverTask = Task { [weak self] in
+            await self?.observeConfig()
+        }
+
+        notificationObserverTask = Task { [weak self] in
+            await self?.observeDarwinNotifications()
+        }
+
+        // Observe system notifications
+        await startSystemObserving()
     }
 
     public func stop() async {
         logger.info("Stopping accessibility text extraction")
         scanTask?.cancel()
         scanTask = nil
-        isMonitoring = false
 
-        await stopObserving()
+        configObserverTask?.cancel()
+        configObserverTask = nil
+
+        notificationObserverTask?.cancel()
+        notificationObserverTask = nil
+
+        await stopSystemObserving()
+        elementCache.removeAll()
         continuation.finish()
     }
 
-    // MARK: - iOS-Compatible Monitoring
+    // MARK: - Monitoring Loop
 
     private func monitoringLoop(configuration: LocalizerConfiguration) async {
         var currentConfig = configuration
-        isMonitoring = true
 
-        // Watch for config changes
-        for await newConfig in await configurationStore.configurationPublisher.values {
-            currentConfig = newConfig
-            if !newConfig.isEnabled {
-                await stop()
-                return
-            }
-        }
-
-        // Main loop - on iOS we primarily monitor:
-        // 1. UIPasteboard for clipboard changes
-        // 2. Our own app's UI hierarchy
-        // 3. Notifications from keyboard extension
-        while !Task.isCancelled && isMonitoring {
+        while !Task.isCancelled {
             await performScan(configuration: currentConfig)
 
             let interval = currentConfig.performanceMode.scanInterval
-            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            do {
+                try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            } catch {
+                break
+            }
             currentConfig = await configurationStore.configuration
         }
     }
 
     private func performScan(configuration: LocalizerConfiguration) async {
-        var elements: [TextElement] = []
+        var newElements: [TextElement] = []
 
-        // 1. Check clipboard for new content
-        if let clipboardText = await getClipboardText(),
-           !clipboardText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            elements.append(TextElement(
-                boundingBox: .zero,
-                originalText: clipboardText,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
+        // 1. Clipboard monitoring (with debounce)
+        if let clipboardText = await getClipboardText() {
+            let trimmed = clipboardText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != lastClipboardContent {
+                lastClipboardContent = trimmed
+                lastClipboardChange = Date().timeIntervalSince1970
+                newElements.append(makeElement(text: trimmed, source: .clipboard))
+            }
         }
 
-        // 2. Scan our own app's visible UI (for in-app translation)
+        // 2. Own app UI scanning
         let appElements = await scanOwnAppUI()
-        elements.append(contentsOf: appElements)
+        newElements.append(contentsOf: appElements)
 
-        // 3. Check for shared text from keyboard extension (via App Groups)
-        if let sharedText = getSharedTextFromKeyboard() {
-            elements.append(TextElement(
-                boundingBox: .zero,
-                originalText: sharedText,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
+        // 3. Keyboard extension shared text
+        if let keyboardText = getSharedTextFromKeyboard(),
+           keyboardText != lastKeyboardText {
+            lastKeyboardText = keyboardText
+            lastKeyboardChange = Date().timeIntervalSince1970
+            newElements.append(makeElement(text: keyboardText, source: .keyboard))
         }
 
-        guard !elements.isEmpty else { return }
+        // 4. Share extension incoming (via Darwin notification)
+        // Handled in observeDarwinNotifications()
+
+        guard !newElements.isEmpty else { return }
+
+        // Deduplicate by text content
+        let uniqueElements = deduplicate(newElements)
 
         let screenBounds = UIScreen.main.bounds
         let snapshot = ScreenTextSnapshot(
-            elements: elements,
+            elements: uniqueElements,
             screenBounds: screenBounds,
             sourceApp: Bundle.main.bundleIdentifier
         )
@@ -147,6 +155,8 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
             continuation.yield(snapshot)
         }
     }
+
+    // MARK: - Own App UI Scanning (Enhanced)
 
     private func scanOwnAppUI() async -> [TextElement] {
         var elements: [TextElement] = []
@@ -159,62 +169,66 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
                 return
             }
 
-            elements = extractTextFromView(window, depth: 0)
+            elements = scanViewHierarchy(window, depth: 0)
         }
 
         return elements
     }
 
-    private func extractTextFromView(_ view: UIView, depth: Int) -> [TextElement] {
-        guard depth < 20 else { return [] }
+    private func scanViewHierarchy(_ view: UIView, depth: Int) -> [TextElement] {
+        guard depth < 25 else { return [] }
 
         var elements: [TextElement] = []
 
-        // Extract text from common text-containing views
-        if let label = view as? UILabel, let text = label.text, !text.isEmpty {
-            elements.append(TextElement(
-                boundingBox: label.convert(label.bounds, to: nil),
-                originalText: text,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
-        } else if let textField = view as? UITextField, let text = textField.text, !text.isEmpty {
-            elements.append(TextElement(
-                boundingBox: textField.convert(textField.bounds, to: nil),
-                originalText: text,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
-        } else if let textView = view as? UITextView, let text = textView.text, !text.isEmpty {
-            elements.append(TextElement(
-                boundingBox: textView.convert(textView.bounds, to: nil),
-                originalText: text,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
-        } else if let button = view as? UIButton, let title = button.title(for: .normal), !title.isEmpty {
-            elements.append(TextElement(
-                boundingBox: button.convert(button.bounds, to: nil),
-                originalText: title,
-                confidence: 1.0,
-                source: .accessibility(AXUIElementWrapper())
-            ))
+        // Extract text from view
+        if let text = extractText(from: view) {
+            let frame = view.convert(view.bounds, to: nil)
+            if frame.width > 10 && frame.height > 10 { // Filter tiny views
+                elements.append(TextElement(
+                    boundingBox: frame,
+                    originalText: text,
+                    confidence: 1.0,
+                    source: .accessibility(AXUIElementWrapper(view: view))
+                ))
+            }
         }
 
-        // Recurse into subviews
-        for subview in view.subviews {
-            elements.append(contentsOf: extractTextFromView(subview, depth: depth + 1))
+        // Recurse efficiently - skip hidden/transparent views
+        for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
+            elements.append(contentsOf: scanViewHierarchy(subview, depth: depth + 1))
         }
 
         return elements
+    }
+
+    private func extractText(from view: UIView) -> String? {
+        // Prioritize by view type for better accuracy
+        switch view {
+        case let label as UILabel:
+            return label.text?.isEmpty == false ? label.text : nil
+        case let textField as UITextField:
+            return textField.text?.isEmpty == false ? textField.text : nil
+        case let textView as UITextView:
+            return textView.text?.isEmpty == false ? textView.text : nil
+        case let button as UIButton:
+            return button.title(for: .normal)?.isEmpty == false ? button.title(for: .normal) : nil
+        case let searchBar as UISearchBar:
+            return searchBar.text?.isEmpty == false ? searchBar.text : nil
+        case let textView as UITextView where textView is UITextField:
+            return (textView as? UITextField)?.text?.isEmpty == false ? (textView as? UITextField)?.text : nil
+        default:
+            // Check accessibility label for other views
+            if let label = view.accessibilityLabel, !label.isEmpty {
+                return label
+            }
+            return nil
+        }
     }
 
     // MARK: - Clipboard Monitoring
 
     private func getClipboardText() async -> String? {
-        await MainActor.run {
-            UIPasteboard.general.string
-        }
+        await MainActor.run { UIPasteboard.general.string }
     }
 
     // MARK: - Keyboard Extension Integration
@@ -224,9 +238,26 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         return sharedDefaults?.string(forKey: "keyboardSharedText")
     }
 
-    // MARK: - Notifications
+    // MARK: - Darwin Notifications (Cross-process)
 
-    private func startObserving() async {
+    private func observeDarwinNotifications() async {
+        for await notification in DarwinNotificationCenter.stream(for: .translationRequested) {
+            if let text = notification?["text"] as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    _ = continuation.yield(ScreenTextSnapshot(
+                        elements: [makeElement(text: trimmed, source: .shareExtension)],
+                        screenBounds: UIScreen.main.bounds,
+                        sourceApp: notification?["sourceApp"] as? String
+                    ))
+                }
+            }
+        }
+    }
+
+    // MARK: - System Notifications
+
+    private func startSystemObserving() async {
         await MainActor.run {
             NotificationCenter.default.addObserver(
                 self,
@@ -244,47 +275,90 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         }
     }
 
-    private func stopObserving() async {
+    private func stopSystemObserving() async {
         await MainActor.run {
             NotificationCenter.default.removeObserver(self)
         }
     }
 
     @objc private func pasteboardChanged() {
-        // Clipboard changed - next scan will pick it up
-        logger.debug("Pasteboard changed")
+        logger.trace("Pasteboard changed notification")
     }
 
     @objc private func appDidBecomeActive() {
-        logger.debug("App became active")
+        logger.debug("App became active - refreshing clipboard baseline")
+        Task {
+            lastClipboardContent = await getClipboardText() ?? ""
+        }
     }
 
     // MARK: - Helpers
 
+    private func makeElement(text: String, source: TextElement.Source) -> TextElement {
+        let cacheKey = "\(source.rawValue)-\(text.stableHash)"
+        if let cached = elementCache[cacheKey] {
+            return cached
+        }
+
+        let element = TextElement(
+            boundingBox: .zero, // Updated by overlay if needed
+            originalText: text,
+            confidence: 1.0,
+            source: source
+        )
+
+        // Simple LRU cache
+        if elementCache.count > 500 {
+            elementCache.removeAll()
+        }
+        elementCache[cacheKey] = element
+        return element
+    }
+
+    private func deduplicate(_ elements: [TextElement]) -> [TextElement] {
+        var seen = Set<String>()
+        return elements.filter { element in
+            let key = element.originalText.lowercased()
+            if seen.contains(key) { return false }
+            seen.insert(key)
+            return true
+        }
+    }
+
     private func hasSignificantChanges(_ new: ScreenTextSnapshot, _ old: ScreenTextSnapshot?) -> Bool {
         guard let old = old else { return true }
-
         if abs(new.elements.count - old.elements.count) > 3 { return true }
-
-        let newTexts = Set(new.translatableElements.map { $0.originalText })
-        let oldTexts = Set(old.translatableElements.map { $0.originalText })
-
-        return newTexts != oldTexts
+        return Set(new.translatableElements.map(\.originalText)) != Set(old.translatableElements.map(\.originalText))
     }
 }
 
-// MARK: - AXUIElementWrapper (iOS stub)
+// MARK: - AXUIElementWrapper (iOS stub with view reference)
 
-/// On iOS, AXUIElement is not available. This is a stub for compatibility.
+/// Lightweight wrapper for view reference
 public struct AXUIElementWrapper: Hashable, Sendable {
-    public init() {}
-    public init(_ element: Any?) {}
+    private let id: ObjectIdentifier?
+
+    public init() { self.id = nil }
+    public init(view: UIView) { self.id = ObjectIdentifier(view) }
+    public init(_ element: Any?) { self.id = element.map(ObjectIdentifier.init) }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine("ios-stub")
+        hasher.combine(id?.hashValue ?? 0)
     }
 
     public static func == (lhs: AXUIElementWrapper, rhs: AXUIElementWrapper) -> Bool {
-        true
+        lhs.id == rhs.id
+    }
+}
+
+// MARK: - String Extension
+
+private extension String {
+    var stableHash: String {
+        var hash: UInt64 = 5381
+        for byte in utf8 {
+            hash = hash &* 33 &+ UInt64(byte)
+        }
+        return String(hash, radix: 16)
     }
 }

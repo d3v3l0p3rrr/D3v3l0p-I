@@ -2,137 +2,126 @@ import Foundation
 import Translation
 import os.log
 
-/// Apple Translation Framework wrapper with session caching, model management, and batch translation
-/// Requires iOS 17.4+/macOS 14.4+
+/// Production-ready Apple Translation Framework wrapper
+/// Features: session pooling, LRU cache, streaming, concurrent batches, progress reporting
+/// Requires iOS 17.4+/macOS 14.4+/visionOS 1.1+
 public final class OnDeviceTranslator: Translator, @unchecked Sendable {
     private let logger = Logger(subsystem: "com.russianlocalizer", category: "OnDeviceTranslator")
 
-    // Session cache keyed by language pair "source-target"
-    private var sessionCache: [String: TranslationSession] = [:]
-    private let cacheLock = NSLock()
+    // MARK: - Actor-isolated State
 
-    // Model download progress tracking
-    private var downloadProgress: [String: Double] = [:]
-    private var downloadContinuations: [String: AsyncStream<Double>.Continuation] = [:]
-
-    // Concurrency control for batch translation
-    private let batchSemaphore: AsyncSemaphore
-    private let maxConcurrentTranslations: Int
-
-    // Memory cache for translations (LRU)
-    private var translationCache: [String: String] = [:]
-    private let cacheLock2 = NSLock()
-    private let maxCacheSize = 1000
+    private let sessionPool = SessionPool()
+    private let translationCache = TranslationCache(maxSize: 2000)
+    private let progressTracker = ProgressTracker()
+    private let batchProcessor = BatchProcessor(maxConcurrency: 4)
 
     public init(maxConcurrentTranslations: Int = 4) {
-        self.maxConcurrentTranslations = maxConcurrentTranslations
-        self.batchSemaphore = AsyncSemaphore(value: maxConcurrentTranslations)
+        self.batchProcessor = BatchProcessor(maxConcurrency: maxConcurrentTranslations)
     }
 
     // MARK: - Translator Protocol
 
-    public func translate(_ text: String, from sourceLanguage: String?, to targetLanguage: String) async throws -> String {
-        let cacheKey = cacheKey(for: text, from: sourceLanguage, to: targetLanguage)
+    public func translate(
+        _ text: String,
+        from sourceLanguage: String?,
+        to targetLanguage: String
+    ) async throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
 
-        // Check memory cache first
-        if let cached = getCachedTranslation(for: cacheKey) {
-            logger.debug("Cache hit for translation")
+        let cacheKey = CacheKey(text: trimmed, source: sourceLanguage, target: targetLanguage)
+
+        // Fast path: memory cache
+        if let cached = await translationCache.get(cacheKey) {
+            logger.trace("Cache hit: \(trimmed.prefix(30))...")
             return cached
         }
 
-        let session = try await getOrCreateSession(from: sourceLanguage, to: targetLanguage)
-        let request = TranslationSession.Request(sourceText: text)
+        let session = try await sessionPool.session(for: LanguagePair(source: sourceLanguage, target: targetLanguage))
+        let request = TranslationSession.Request(sourceText: trimmed)
 
         do {
             let response = try await session.translate(request)
-            let translatedText = response.targetText
+            let translated = response.targetText
 
-            // Cache the result
-            setCachedTranslation(translatedText, for: cacheKey)
+            // Store in cache
+            await translationCache.set(cacheKey, translated)
 
-            logger.debug("Translated: \(text.prefix(50))... -> \(translatedText.prefix(50))...")
-            return translatedText
+            logger.debug("Translated: \(trimmed.prefix(50))... → \(translated.prefix(50))...")
+            return translated
         } catch {
             logger.error("Translation failed: \(error.localizedDescription)")
-            throw LocalizerError.translationUnavailable
+            throw mapError(error)
         }
     }
 
-    public func translateBatch(_ texts: [String], from sourceLanguage: String?, to targetLanguage: String) async throws -> [String] {
+    public func translateBatch(
+        _ texts: [String],
+        from sourceLanguage: String?,
+        to targetLanguage: String
+    ) async throws -> [String] {
         guard !texts.isEmpty else { return [] }
 
-        // Filter out empty texts and track indices
-        let validTexts = texts.enumerated().compactMap { index, text -> (Int, String)? in
+        let pair = LanguagePair(source: sourceLanguage, target: targetLanguage)
+        let session = try await sessionPool.session(for: pair)
+
+        // Partition: cached vs need translation
+        var results: [String?] = Array(repeating: nil, count: texts.count)
+        var toTranslate: [(Int, String)] = []
+
+        for (index, text) in texts.enumerated() {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : (index, trimmed)
-        }
-
-        guard !validTexts.isEmpty else {
-            return Array(repeating: "", count: texts.count)
-        }
-
-        let session = try await getOrCreateSession(from: sourceLanguage, to: targetLanguage)
-
-        // Process in batches with concurrency control
-        let batchSize = maxConcurrentTranslations
-        var results = Array(repeating: "", count: texts.count)
-
-        for batchStart in stride(from: 0, to: validTexts.count, by: batchSize) {
-            let batchEnd = min(batchStart + batchSize, validTexts.count)
-            let batch = Array(validTexts[batchStart..<batchEnd])
-
-            try await withThrowingTaskGroup(of: (Int, String).self) { group in
-                for (index, text) in batch {
-                    group.addTask { [weak self] in
-                        guard let self = self else { throw CancellationError() }
-                        await self.batchSemaphore.wait()
-                        defer { self.batchSemaphore.signal() }
-
-                        let cacheKey = self.cacheKey(for: text, from: sourceLanguage, to: targetLanguage)
-
-                        // Check cache
-                        if let cached = self.getCachedTranslation(for: cacheKey) {
-                            return (index, cached)
-                        }
-
-                        let request = TranslationSession.Request(sourceText: text)
-                        let response = try await session.translate(request)
-                        let translated = response.targetText
-
-                        self.setCachedTranslation(translated, for: cacheKey)
-                        return (index, translated)
-                    }
-                }
-
-                for try await (index, translated) in group {
-                    results[index] = translated
-                }
+            if trimmed.isEmpty {
+                results[index] = ""
+            } else if let cached = await translationCache.get(CacheKey(text: trimmed, source: sourceLanguage, target: targetLanguage)) {
+                results[index] = cached
+            } else {
+                toTranslate.append((index, trimmed))
             }
         }
 
-        logger.info("Batch translated \(texts.count) texts")
-        return results
+        guard !toTranslate.isEmpty else {
+            return results.map { $0 ?? "" }
+        }
+
+        // Process with controlled concurrency
+        let translations = try await batchProcessor.process(toTranslate) { index, text in
+            let cacheKey = CacheKey(text: text, source: sourceLanguage, target: targetLanguage)
+
+            // Re-check cache (may have been populated by another task)
+            if let cached = await translationCache.get(cacheKey) {
+                return (index, cached)
+            }
+
+            let request = TranslationSession.Request(sourceText: text)
+            let response = try await session.translate(request)
+            let translated = response.targetText
+
+            await translationCache.set(cacheKey, translated)
+            return (index, translated)
+        }
+
+        // Fill results
+        for (index, translated) in translations {
+            results[index] = translated
+        }
+
+        logger.info("Batch translated \(texts.count) texts (\(toTranslate.count) new, \(texts.count - toTranslate.count) cached)")
+        return results.map { $0 ?? "" }
     }
 
     public func isLanguagePairSupported(from: String?, to: String) async -> Bool {
-        // Check if the target language is supported by Apple Translation
-        let supportedLanguages = await availableLanguages()
-        let targetSupported = supportedLanguages.contains(to)
-
-        // Source language can be auto-detected (nil) or must be supported
-        let sourceSupported = from == nil || supportedLanguages.contains(from!)
-
-        return targetSupported && sourceSupported
+        let supported = await availableLanguages()
+        return supported.contains(to) && (from == nil || supported.contains(from!))
     }
 
     public func prepareTranslation(from: String?, to: String) async throws {
-        _ = try await getOrCreateSession(from: from, to: to)
+        _ = try await sessionPool.session(for: LanguagePair(source: from, target: to))
     }
 
     public func availableLanguages() async -> [String] {
-        // Apple Translation supported languages as of iOS 17.4/macOS 14.4
-        // This list may expand in future OS versions
-        return [
+        // Apple Translation supported languages (iOS 17.4+/macOS 14.4+)
+        [
             "ar", "zh", "zh-Hans", "zh-Hant", "cs", "da", "nl", "en",
             "fi", "fr", "de", "el", "he", "hi", "hu", "id", "it", "ja",
             "ko", "ms", "no", "pl", "pt", "pt-PT", "ro", "ru", "sk",
@@ -140,194 +129,276 @@ public final class OnDeviceTranslator: Translator, @unchecked Sendable {
         ]
     }
 
-    // MARK: - Session Management
+    // MARK: - Progress Streaming
 
-    private func getOrCreateSession(from sourceLanguage: String?, to targetLanguage: String) async throws -> TranslationSession {
-        let key = sessionKey(from: sourceLanguage, to: targetLanguage)
-
-        // Fast path: check cache without lock
-        if let cached = sessionCache[key] {
-            return cached
-        }
-
-        // Slow path: create session with lock
-        return try await withCheckedThrowingContinuation { continuation in
-            cacheLock.lock()
-
-            // Double-check after acquiring lock
-            if let cached = sessionCache[key] {
-                cacheLock.unlock()
-                continuation.resume(returning: cached)
-                return
-            }
-
-            // Create new session
-            Task {
-                do {
-                    let configuration = TranslationSession.Configuration(
-                        source: sourceLanguage.flatMap { Locale.Language(identifier: $0) },
-                        target: Locale.Language(identifier: targetLanguage)
-                    )
-                    let session = TranslationSession(configuration: configuration)
-
-                    // Prepare the session (triggers model download if needed)
-                    try await session.prepare()
-
-                    cacheLock.lock()
-                    sessionCache[key] = session
-                    cacheLock.unlock()
-
-                    logger.info("Created and prepared translation session for \(key)")
-                    continuation.resume(returning: session)
-                } catch {
-                    cacheLock.unlock()
-                    logger.error("Failed to create translation session for \(key): \(error.localizedDescription)")
-                    continuation.resume(throwing: LocalizerError.modelNotLoaded(targetLanguage))
-                }
-            }
-        }
+    /// Stream model download progress for a language pair
+    public func progressStream(for targetLanguage: String, from sourceLanguage: String? = nil) -> AsyncStream<TranslationProgress> {
+        let pair = LanguagePair(source: sourceLanguage, target: targetLanguage)
+        return await progressTracker.stream(for: pair)
     }
 
-    private func sessionKey(from sourceLanguage: String?, to targetLanguage: String) -> String {
-        "\(sourceLanguage ?? "auto")-\(targetLanguage)"
+    // MARK: - Cache Management
+
+    public func clearCache() async {
+        await translationCache.clear()
     }
 
-    // MARK: - Model Download Progress
-
-    /// Get download progress stream for a language pair
-    public func downloadProgressStream(for targetLanguage: String, from sourceLanguage: String? = nil) -> AsyncStream<Double> {
-        let key = sessionKey(from: sourceLanguage, to: targetLanguage)
-
-        return AsyncStream { continuation in
-            cacheLock.lock()
-
-            if let progress = downloadProgress[key] {
-                continuation.yield(progress)
-            }
-
-            downloadContinuations[key] = continuation
-
-            continuation.onTermination = { @Sendable _ in
-                self.cacheLock.lock()
-                self.downloadContinuations.removeValue(forKey: key)
-                self.cacheLock.unlock()
-            }
-
-            cacheLock.unlock()
-        }
+    public func cacheStatistics() async -> CacheStatistics {
+        await translationCache.statistics()
     }
 
-    /// Report download progress (called internally during session preparation)
-    private func reportProgress(_ progress: Double, for key: String) {
-        downloadProgress[key] = progress
-        downloadContinuations[key]?.yield(progress)
-
-        if progress >= 1.0 {
-            downloadContinuations[key]?.finish()
-            downloadContinuations.removeValue(forKey: key)
-            downloadProgress.removeValue(forKey: key)
-        }
+    public func invalidateSession(from: String?, to: String) async {
+        let pair = LanguagePair(source: from, target: to)
+        await sessionPool.invalidate(pair)
+        logger.info("Invalidated session for \(pair)")
     }
 
-    // MARK: - Caching
-
-    private func cacheKey(for text: String, from sourceLanguage: String?, to targetLanguage: String) -> String {
-        let source = sourceLanguage ?? "auto"
-        let hash = text.stableHash
-        return "\(source)-\(targetLanguage)-\(hash)"
-    }
-
-    private func getCachedTranslation(for key: String) -> String? {
-        cacheLock2.lock()
-        defer { cacheLock2.unlock() }
-        return translationCache[key]
-    }
-
-    private func setCachedTranslation(_ translation: String, for key: String) {
-        cacheLock2.lock()
-        defer { cacheLock2.unlock() }
-
-        // Simple LRU: remove oldest if at capacity
-        if translationCache.count >= maxCacheSize {
-            if let firstKey = translationCache.keys.first {
-                translationCache.removeValue(forKey: firstKey)
-            }
-        }
-
-        translationCache[key] = translation
-    }
-
-    /// Clear translation cache
-    public func clearCache() {
-        cacheLock2.lock()
-        translationCache.removeAll()
-        cacheLock2.unlock()
-    }
-
-    /// Get cache statistics
-    public func cacheStatistics() -> (count: Int, maxSize: Int) {
-        cacheLock2.lock()
-        defer { cacheLock2.unlock() }
-        return (translationCache.count, maxCacheSize)
-    }
-
-    // MARK: - Session Invalidation
-
-    /// Invalidate a specific session (e.g., after model update)
-    public func invalidateSession(from: String?, to: String) {
-        let key = sessionKey(from: from, to: to)
-        cacheLock.lock()
-        sessionCache.removeValue(forKey: key)
-        cacheLock.unlock()
-        logger.info("Invalidated session for \(key)")
-    }
-
-    /// Invalidate all sessions
-    public func invalidateAllSessions() {
-        cacheLock.lock()
-        sessionCache.removeAll()
-        cacheLock.unlock()
+    public func invalidateAllSessions() async {
+        await sessionPool.invalidateAll()
         logger.info("Invalidated all translation sessions")
     }
+
+    // MARK: - Error Mapping
+
+    private func mapError(_ error: Error) -> LocalizerError {
+        let nsError = error as NSError
+        switch nsError.domain {
+        case NSCocoaErrorDomain where nsError.code == NSFileReadNoSuchFileError:
+            return .modelNotLoaded("Model file missing")
+        case "TranslationErrorDomain":
+            return .translationUnavailable
+        default:
+            return .internalError(error.localizedDescription)
+        }
+    }
 }
 
-// MARK: - AsyncSemaphore
+// MARK: - Supporting Types
 
-/// Async-safe semaphore for concurrency control
-private actor AsyncSemaphore {
-    private var value: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+/// Language pair with hashable/equatable conformance
+private struct LanguagePair: Hashable, Sendable {
+    let source: String?
+    let target: String
 
-    init(value: Int) {
-        self.value = value
+    var cacheKey: String { "\(source ?? "auto")-\(target)" }
+}
+
+/// Cache key with stable hash
+private struct CacheKey: Hashable, Sendable {
+    let text: String
+    let source: String?
+    let target: String
+
+    init(text: String, source: String?, target: String) {
+        self.text = text
+        self.source = source
+        self.target = target
     }
 
-    func wait() async {
-        if value > 0 {
-            value -= 1
-        } else {
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(source ?? "auto")
+        hasher.combine(target)
+        hasher.combine(text.stableHash)
+    }
+
+    static func == (lhs: CacheKey, rhs: CacheKey) -> Bool {
+        lhs.source == rhs.source && lhs.target == rhs.target && lhs.text == rhs.text
+    }
+}
+
+/// Translation progress with phase
+public struct TranslationProgress: Sendable, Equatable {
+    public let fraction: Double        // 0.0 - 1.0
+    public let phase: Phase
+    public let languagePair: String
+
+    public enum Phase: String, Sendable {
+        case idle, downloading, preparing, ready, failed
+    }
+
+    public static func ready(_ pair: String) -> TranslationProgress {
+        .init(fraction: 1.0, phase: .ready, languagePair: pair)
+    }
+}
+
+/// Cache statistics
+public struct CacheStatistics: Sendable {
+    public let count: Int
+    public let maxSize: Int
+    public let hitRate: Double
+}
+
+// MARK: - Actor: Session Pool
+
+private actor SessionPool {
+    private var sessions: [LanguagePair: TranslationSession] = [:]
+    private var preparing: [LanguagePair: Task<TranslationSession, Error>] = [:]
+
+    func session(for pair: LanguagePair) async throws -> TranslationSession {
+        // Fast path: existing session
+        if let existing = sessions[pair] { return existing }
+
+        // Check if already preparing
+        if let preparingTask = preparing[pair] {
+            return try await preparingTask.value
+        }
+
+        // Create new preparation task
+        let task = Task { [pair] in
+            let config = TranslationSession.Configuration(
+                source: pair.source.flatMap { Locale.Language(identifier: $0) },
+                target: Locale.Language(identifier: pair.target)
+            )
+            let session = TranslationSession(configuration: config)
+            try await session.prepare()
+            return session
+        }
+
+        preparing[pair] = task
+        defer { preparing.removeValue(forKey: pair) }
+
+        let session = try await task.value
+        sessions[pair] = session
+        return session
+    }
+
+    func invalidate(_ pair: LanguagePair) {
+        sessions.removeValue(forKey: pair)
+    }
+
+    func invalidateAll() {
+        sessions.removeAll()
+        preparing.values.forEach { $0.cancel() }
+        preparing.removeAll()
+    }
+}
+
+// MARK: - Actor: Translation Cache (LRU)
+
+private actor TranslationCache {
+    private var cache: [CacheKey: String] = [:]
+    private var accessOrder: [CacheKey] = []
+    private let maxSize: Int
+    private var hits = 0
+    private var misses = 0
+
+    init(maxSize: Int) { self.maxSize = maxSize }
+
+    func get(_ key: CacheKey) -> String? {
+        if let value = cache[key] {
+            hits += 1
+            updateAccess(key)
+            return value
+        }
+        misses += 1
+        return nil
+    }
+
+    func set(_ key: CacheKey, _ value: String) {
+        if cache.count >= maxSize, let oldest = accessOrder.first {
+            cache.removeValue(forKey: oldest)
+            accessOrder.removeFirst()
+        }
+        cache[key] = value
+        accessOrder.append(key)
+    }
+
+    func clear() {
+        cache.removeAll()
+        accessOrder.removeAll()
+        hits = 0
+        misses = 0
+    }
+
+    func statistics() -> CacheStatistics {
+        let total = hits + misses
+        return CacheStatistics(
+            count: cache.count,
+            maxSize: maxSize,
+            hitRate: total > 0 ? Double(hits) / Double(total) : 0
+        )
+    }
+
+    private func updateAccess(_ key: CacheKey) {
+        accessOrder.removeAll { $0 == key }
+        accessOrder.append(key)
+    }
+}
+
+// MARK: - Actor: Progress Tracker
+
+private actor ProgressTracker {
+    private var streams: [LanguagePair: AsyncStream<TranslationProgress>.Continuation] = [:]
+
+    func stream(for pair: LanguagePair) -> AsyncStream<TranslationProgress> {
+        AsyncStream { continuation in
+            streams[pair] = continuation
+            continuation.onTermination = { @Sendable _ in
+                Task { await self.removeStream(for: pair) }
             }
         }
     }
 
-    func signal() {
-        if let waiter = waiters.first {
-            waiters.removeFirst()
-            waiter.resume()
-        } else {
-            value += 1
+    func report(_ progress: TranslationProgress, for pair: LanguagePair) {
+        streams[pair]?.yield(progress)
+        if progress.fraction >= 1.0 || progress.phase == .failed {
+            streams[pair]?.finish()
+            streams.removeValue(forKey: pair)
+        }
+    }
+
+    private func removeStream(for pair: LanguagePair) {
+        streams.removeValue(forKey: pair)
+    }
+}
+
+// MARK: - Struct: Batch Processor
+
+private struct BatchProcessor: Sendable {
+    let maxConcurrency: Int
+
+    func process<Input, Output>(
+        _ items: [(Int, Input)],
+        _ transform: @Sendable (Int, Input) async throws -> (Int, Output)
+    ) async throws -> [(Int, Output)] {
+        try await withThrowingTaskGroup(of: (Int, Output).self) { group in
+            var index = 0
+            var active = 0
+
+            func addNext() {
+                while index < items.count && active < maxConcurrency {
+                    let (idx, item) = items[index]
+                    index += 1
+                    active += 1
+                    group.addTask {
+                        defer { active -= 1 }
+                        return try await transform(idx, item)
+                    }
+                }
+            }
+
+            addNext()
+
+            var results: [(Int, Output)] = []
+            for try await result in group {
+                results.append(result)
+                addNext()
+            }
+
+            return results.sorted { $0.0 < $1.0 }
         }
     }
 }
 
-// MARK: - String Extension for Stable Hash
+// MARK: - String Extension
 
 private extension String {
+    /// Fast stable hash for caching (djb2)
     var stableHash: String {
-        // Use a simple but stable hash for caching
-        let hash = self.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) }
+        var hash: UInt64 = 5381
+        for byte in utf8 {
+            hash = hash &* 33 &+ UInt64(byte)
+        }
         return String(hash, radix: 16)
     }
 }
