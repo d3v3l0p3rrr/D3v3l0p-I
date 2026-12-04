@@ -1,0 +1,10 @@
+framework module RussianLocalizerCore {
+    umbrella header "RussianLocalizerCore.h"
+
+    export *
+    module * { export * }
+
+    link framework "Foundation"
+    link framework "SwiftUI"
+    link framework "Combine"
+}

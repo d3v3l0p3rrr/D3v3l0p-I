@@ -1,0 +1,24 @@
+// Release.xcconfig
+// Release build settings for all RussianLocalizer targets
+
+#include "Common.xcconfig"
+
+// Optimization
+GCC_OPTIMIZATION_LEVEL = s
+SWIFT_OPTIMIZATION_LEVEL = -O
+
+// Debug information
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+MTL_ENABLE_DEBUG_INFO = NO
+
+// Preprocessor definitions
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited)
+
+// Strip symbols
+COPY_PHASE_STRIP = YES
+
+// User script sandboxing
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+// Bitcode (deprecated but kept for compatibility)
+// ENABLE_BITCODE = NO

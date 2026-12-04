@@ -1,7 +1,8 @@
 /**
- * RussianLocalizer Content Script
+ * RussianLocalizer Content Script - Production Version
  * Walks DOM, translates text nodes via native messaging, preserves layout
  * Handles SPA dynamic content with MutationObserver
+ * Supports Shadow DOM, visual indicators, context menu
  */
 
 // Configuration constants
@@ -16,11 +17,16 @@ const CONFIG = {
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT',
     'OPTION', 'CODE', 'PRE', 'SVG', 'CANVAS', 'IFRAME', 'OBJECT',
     'EMBED', 'VIDEO', 'AUDIO', 'SOURCE', 'TRACK', 'MAP', 'AREA',
-    'MATH', 'TEMPLATE', 'SLOT'
+    'MATH', 'TEMPLATE', 'SLOT', 'BUTTON', 'METER', 'PROGRESS'
   ]),
-  EXCLUDED_ATTRS: new Set(['data-rl-translated', 'data-rl-original', 'data-rl-pending']),
+  EXCLUDED_ATTRS: new Set([
+    'data-rl-translated', 'data-rl-original', 'data-rl-pending',
+    'data-rl-ignore', 'contenteditable', 'data-no-translate'
+  ]),
   RTL_LANGUAGES: new Set(['ar', 'he', 'fa', 'ur', 'yi']),
-  TARGET_LANGUAGE: 'ru'
+  TARGET_LANGUAGE: 'ru',
+  VISUAL_INDICATOR_CLASS: 'rl-translated-indicator',
+  SHADOW_DOM_SELECTOR: ':host, ::slotted(*)'
 };
 
 // State
@@ -28,12 +34,14 @@ let nativePort = null;
 let isTranslating = false;
 let translationEnabled = true;
 let excludedDomains = new Set();
-let pendingTranslations = new Map(); // textNode -> { original, translation, element }
+let pendingTranslations = new Map(); // textNode/element -> { original, translation, element, wrapper }
 let observer = null;
 let translationQueue = [];
 let isProcessingQueue = false;
 let pageLanguage = null;
 let currentBatchId = 0;
+let styleInjected = false;
+let contextMenuCreated = false;
 
 // Initialize on load
 (async function init() {
@@ -41,8 +49,11 @@ let currentBatchId = 0;
   await detectPageLanguage();
   setupNativeMessaging();
   setupMessageListener();
+  injectStyles();
+  setupContextMenu();
   startTranslation();
   observeDOM();
+  setupSPAHandling();
 })();
 
 /**
@@ -54,18 +65,25 @@ async function loadSettings() {
       'translationEnabled',
       'excludedDomains',
       'targetLanguage',
-      'autoTranslate'
+      'autoTranslate',
+      'visualIndicator',
+      'batchSize',
+      'debounceMs'
     ]);
     translationEnabled = result.translationEnabled ?? true;
     excludedDomains = new Set(result.excludedDomains ?? []);
     CONFIG.TARGET_LANGUAGE = result.targetLanguage ?? 'ru';
+    CONFIG.BATCH_SIZE = result.batchSize ?? 50;
+    CONFIG.OBSERVER_DEBOUNCE_MS = result.debounceMs ?? 500;
     if (result.autoTranslate === false) {
       translationEnabled = false;
     }
     console.log('[RussianLocalizer] Settings loaded:', {
       translationEnabled,
       excludedDomains: Array.from(excludedDomains),
-      targetLanguage: CONFIG.TARGET_LANGUAGE
+      targetLanguage: CONFIG.TARGET_LANGUAGE,
+      batchSize: CONFIG.BATCH_SIZE,
+      debounceMs: CONFIG.OBSERVER_DEBOUNCE_MS
     });
   } catch (e) {
     console.error('[RussianLocalizer] Failed to load settings:', e);
@@ -93,7 +111,6 @@ async function detectPageLanguage() {
 }
 
 async function detectLanguageFromContent() {
-  // Sample text from page for language detection
   const walker = document.createTreeWalker(
     document.body,
     NodeFilter.SHOW_TEXT,
@@ -126,7 +143,7 @@ async function detectLanguageFromContent() {
 }
 
 /**
- * Setup native messaging connection to Swift host
+ * Setup native messaging connection to Swift host with reconnection and heartbeat
  */
 function setupNativeMessaging() {
   try {
@@ -137,22 +154,72 @@ function setupNativeMessaging() {
     nativePort.onDisconnect.addListener(() => {
       console.log('[RussianLocalizer] Native messaging disconnected');
       nativePort = null;
-      // Attempt reconnect after delay
-      setTimeout(setupNativeMessaging, 5000);
+      // Attempt reconnect with exponential backoff
+      scheduleReconnect();
     });
+    
+    // Start heartbeat
+    startHeartbeat();
     
     console.log('[RussianLocalizer] Native messaging connected');
   } catch (e) {
     console.error('[RussianLocalizer] Native messaging connection failed:', e);
-    // Retry after delay
-    setTimeout(setupNativeMessaging, 5000);
+    scheduleReconnect();
+  }
+}
+
+let reconnectAttempts = 0;
+const MAX_RECONNECT_ATTEMPTS = 10;
+const BASE_RECONNECT_DELAY = 1000;
+
+function scheduleReconnect() {
+  if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+    console.error('[RussianLocalizer] Max reconnect attempts reached');
+    return;
+  }
+  
+  const delay = Math.min(BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts), 30000);
+  reconnectAttempts++;
+  
+  console.log(`[RussianLocalizer] Scheduling reconnect in ${delay}ms (attempt ${reconnectAttempts})`);
+  setTimeout(() => {
+    setupNativeMessaging();
+  }, delay);
+}
+
+let heartbeatInterval = null;
+
+function startHeartbeat() {
+  if (heartbeatInterval) return;
+  
+  heartbeatInterval = setInterval(async () => {
+    if (!nativePort) return;
+    
+    try {
+      const response = await sendNativeMessage({ type: 'PING' }, 5000);
+      if (!response || response.status !== 'ok') {
+        throw new Error('Heartbeat failed');
+      }
+      reconnectAttempts = 0; // Reset on successful heartbeat
+    } catch (e) {
+      console.warn('[RussianLocalizer] Heartbeat failed:', e);
+      nativePort = null;
+      scheduleReconnect();
+    }
+  }, 30000); // Every 30 seconds
+}
+
+function stopHeartbeat() {
+  if (heartbeatInterval) {
+    clearInterval(heartbeatInterval);
+    heartbeatInterval = null;
   }
 }
 
 /**
- * Send message to native host
+ * Send message to native host with timeout
  */
-function sendNativeMessage(message) {
+function sendNativeMessage(message, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     if (!nativePort) {
       reject(new Error('Native port not connected'));
@@ -162,7 +229,7 @@ function sendNativeMessage(message) {
     const messageId = Date.now() + Math.random();
     const timeout = setTimeout(() => {
       reject(new Error('Native messaging timeout'));
-    }, 30000);
+    }, timeoutMs);
     
     const handler = (response) => {
       if (response.id === messageId) {
@@ -239,6 +306,11 @@ function setupMessageListener() {
         if (message.reload) location.reload();
         sendResponse({ success: true });
         break;
+        
+      case 'TRANSLATE_SELECTION':
+        translateSelection(message.text);
+        sendResponse({ success: true });
+        break;
     }
     return true;
   });
@@ -263,7 +335,7 @@ function isDomainExcluded() {
 /**
  * Main translation entry point
  */
-async function startTranslation() {
+async function startTranslation(root = document.body) {
   if (!translationEnabled || isDomainExcluded()) {
     console.log('[RussianLocalizer] Translation disabled or domain excluded');
     return;
@@ -278,18 +350,21 @@ async function startTranslation() {
   console.log('[RussianLocalizer] Starting translation...');
   
   try {
-    const textNodes = collectTextNodes(document.body);
+    const textNodes = collectTextNodes(root);
     console.log(`[RussianLocalizer] Found ${textNodes.length} text nodes`);
     
     if (textNodes.length > 0) {
       await processTextNodes(textNodes);
     }
     
+    // Also process shadow DOMs
+    await processShadowDOMs(root);
+    
     // Notify background of completion
     browser.runtime.sendMessage({
       type: 'TRANSLATION_COMPLETE',
       count: pendingTranslations.size
-    });
+    }).catch(() => {});
   } catch (e) {
     console.error('[RussianLocalizer] Translation failed:', e);
   } finally {
@@ -334,7 +409,7 @@ function isTranslatableNode(textNode) {
     return false;
   }
   
-  // Skip if parent is excluded tag
+  // Skip if parent is excluded tag or has exclusion attributes
   let parent = textNode.parentElement;
   while (parent) {
     if (CONFIG.EXCLUDED_TAGS.has(parent.tagName)) {
@@ -342,18 +417,25 @@ function isTranslatableNode(textNode) {
     }
     // Skip if parent has translation attributes
     if (parent.hasAttribute('data-rl-translated') ||
-        parent.hasAttribute('data-rl-original')) {
+        parent.hasAttribute('data-rl-original') ||
+        parent.hasAttribute('data-rl-ignore') ||
+        parent.hasAttribute('data-no-translate')) {
       return false;
     }
     // Skip contenteditable
     if (parent.isContentEditable) {
       return false;
     }
+    // Skip input-like elements
+    if (parent.tagName === 'INPUT' || parent.tagName === 'TEXTAREA' || parent.tagName === 'SELECT') {
+      return false;
+    }
     parent = parent.parentElement;
   }
   
-  // Skip if inside shadow DOM (unless we're in it)
-  if (textNode.getRootNode() instanceof ShadowRoot) {
+  // Skip if inside shadow DOM that we haven't processed
+  const rootNode = textNode.getRootNode();
+  if (rootNode instanceof ShadowRoot && !rootNode.host.hasAttribute('data-rl-processed')) {
     return false;
   }
   
@@ -416,7 +498,7 @@ function isLikelyRussian(text) {
 }
 
 /**
- * Process text nodes in batches
+ * Process text nodes in batches with configurable batch size and debounce
  */
 async function processTextNodes(textNodes) {
   const batches = [];
@@ -470,7 +552,7 @@ async function translateBatch(textNodes) {
 }
 
 /**
- * Apply translations to text nodes
+ * Apply translations to text nodes preserving formatting
  */
 function applyTranslations(textNodes, translations) {
   let translationIndex = 0;
@@ -492,8 +574,11 @@ function applyTranslations(textNodes, translations) {
     node.setAttribute('data-rl-translated', 'true');
     node.setAttribute('data-rl-lang', CONFIG.TARGET_LANGUAGE);
     
-    // Replace text content while preserving structure
-    replaceTextContent(node, translation);
+    // Replace text content while preserving structure and formatting
+    replaceTextContentPreservingFormatting(node, translation);
+    
+    // Add visual indicator if enabled
+    addVisualIndicator(node);
     
     pending.translation = translation;
     pendingTranslations.set(node, pending);
@@ -501,9 +586,9 @@ function applyTranslations(textNodes, translations) {
 }
 
 /**
- * Replace text content preserving inline formatting
+ * Replace text content preserving inline formatting (bold, italic, links, colors)
  */
-function replaceTextContent(textNode, newText) {
+function replaceTextContentPreservingFormatting(textNode, newText) {
   const parent = textNode.parentElement;
   if (!parent) return;
   
@@ -513,28 +598,89 @@ function replaceTextContent(textNode, newText) {
     return;
   }
   
-  // For mixed content, we need to be more careful
-  // Create a wrapper to preserve inline styles
+  // For mixed content, create a wrapper that preserves inline styles
   const wrapper = document.createElement('span');
   wrapper.className = 'rl-translated';
   wrapper.setAttribute('data-rl-original', textNode.getAttribute('data-rl-original'));
+  wrapper.setAttribute('data-rl-lang', CONFIG.TARGET_LANGUAGE);
   wrapper.textContent = newText;
   
-  // Copy relevant styles from parent
+  // Copy relevant computed styles from parent to preserve formatting
   const parentStyle = window.getComputedStyle(parent);
-  const inheritStyles = ['font-weight', 'font-style', 'text-decoration', 'color', 'font-size'];
+  const inheritStyles = [
+    'font-weight', 'font-style', 'text-decoration', 'color', 
+    'font-size', 'font-family', 'line-height', 'letter-spacing',
+    'text-transform', 'font-variant', 'opacity'
+  ];
+  
   inheritStyles.forEach(prop => {
-    if (parentStyle[prop] !== 'normal' && parentStyle[prop] !== 'none' && parentStyle[prop] !== 'rgba(0, 0, 0, 0)') {
-      wrapper.style[prop] = parentStyle[prop];
+    const value = parentStyle[prop];
+    if (value && value !== 'normal' && value !== 'none' && value !== 'rgba(0, 0, 0, 0)' && value !== '0px') {
+      wrapper.style[prop] = value;
     }
   });
   
+  // Preserve link color if parent is a link
+  if (parent.tagName === 'A') {
+    wrapper.style.color = parentStyle.color;
+    wrapper.style.textDecoration = parentStyle.textDecoration;
+  }
+  
+  // Preserve strong/em/b/i styles
+  if (parent.tagName === 'STRONG' || parent.tagName === 'B') {
+    wrapper.style.fontWeight = 'bold';
+  }
+  if (parent.tagName === 'EM' || parent.tagName === 'I') {
+    wrapper.style.fontStyle = 'italic';
+  }
+  if (parent.tagName === 'U') {
+    wrapper.style.textDecoration = 'underline';
+  }
+  if (parent.tagName === 'S' || parent.tagName === 'STRIKE' || parent.tagName === 'DEL') {
+    wrapper.style.textDecoration = 'line-through';
+  }
+  if (parent.tagName === 'CODE') {
+    wrapper.style.fontFamily = 'monospace';
+    wrapper.style.backgroundColor = parentStyle.backgroundColor;
+    wrapper.style.padding = parentStyle.padding;
+    wrapper.style.borderRadius = parentStyle.borderRadius;
+  }
+  if (parent.tagName === 'MARK') {
+    wrapper.style.backgroundColor = parentStyle.backgroundColor;
+  }
+  
   parent.replaceChild(wrapper, textNode);
-  pendingTranslations.set(wrapper.firstChild, {
-    original: textNode.getAttribute('data-rl-original'),
-    translation: newText,
-    element: wrapper
-  });
+  
+  // Update pending translations map to track the wrapper's text node
+  const newTextNode = wrapper.firstChild;
+  if (newTextNode) {
+    pendingTranslations.set(newTextNode, {
+      original: textNode.getAttribute('data-rl-original'),
+      translation: newText,
+      element: wrapper
+    });
+  }
+}
+
+/**
+ * Add visual indicator for translated text (subtle dotted underline)
+ */
+function addVisualIndicator(node) {
+  const indicatorClass = CONFIG.VISUAL_INDICATOR_CLASS;
+  
+  // For text nodes, we need to wrap in a span to add the indicator
+  if (node.nodeType === Node.TEXT_NODE) {
+    const parent = node.parentElement;
+    if (!parent || parent.classList.contains(indicatorClass)) return;
+    
+    const wrapper = document.createElement('span');
+    wrapper.className = indicatorClass;
+    wrapper.setAttribute('data-rl-original', node.getAttribute('data-rl-original') || '');
+    parent.replaceChild(wrapper, node);
+    wrapper.appendChild(node);
+  } else if (node.tagName === 'SPAN' && node.classList.contains('rl-translated')) {
+    node.classList.add(indicatorClass);
+  }
 }
 
 /**
@@ -543,7 +689,7 @@ function replaceTextContent(textNode, newText) {
 function revertAllTranslations() {
   console.log('[RussianLocalizer] Reverting all translations');
   
-  // Revert text nodes
+  // Revert text nodes with data-rl-translated
   document.querySelectorAll('[data-rl-translated="true"]').forEach(node => {
     const original = node.getAttribute('data-rl-original');
     if (original) {
@@ -557,10 +703,19 @@ function revertAllTranslations() {
     node.removeAttribute('data-rl-translated');
     node.removeAttribute('data-rl-original');
     node.removeAttribute('data-rl-lang');
-    node.classList.remove('rl-translated');
+    node.classList.remove('rl-translated', CONFIG.VISUAL_INDICATOR_CLASS);
   });
   
-  // Revert wrapped spans
+  // Revert wrapped spans with visual indicator
+  document.querySelectorAll(`span.${CONFIG.VISUAL_INDICATOR_CLASS}`).forEach(span => {
+    const original = span.getAttribute('data-rl-original');
+    if (original) {
+      const textNode = document.createTextNode(original);
+      span.parentNode.replaceChild(textNode, span);
+    }
+  });
+  
+  // Revert rl-translated spans
   document.querySelectorAll('span.rl-translated').forEach(span => {
     const original = span.getAttribute('data-rl-original');
     if (original) {
@@ -574,7 +729,7 @@ function revertAllTranslations() {
   browser.runtime.sendMessage({
     type: 'TRANSLATION_REVERTED',
     count: 0
-  });
+  }).catch(() => {});
 }
 
 /**
@@ -593,10 +748,23 @@ function observeDOM() {
       mutation.addedNodes.forEach(node => {
         if (node.nodeType === Node.ELEMENT_NODE) {
           collectNewTextNodes(node, newNodesBuffer);
+          // Also check for shadow DOM
+          if (node.shadowRoot) {
+            processShadowDOM(node);
+          }
         } else if (node.nodeType === Node.TEXT_NODE && isTranslatableNode(node)) {
           newNodesBuffer.push(node);
         }
       });
+      
+      // Handle character data changes
+      if (mutation.type === 'characterData' && mutation.target.nodeType === Node.TEXT_NODE) {
+        const target = mutation.target;
+        if (target.hasAttribute('data-rl-translated')) {
+          // Re-translate if original content changed
+          revertNodeTranslation(target);
+        }
+      }
     });
     
     // Debounce processing
@@ -614,7 +782,9 @@ function observeDOM() {
     childList: true,
     subtree: true,
     characterData: true,
-    characterDataOldValue: false
+    characterDataOldValue: false,
+    attributes: true,
+    attributeFilter: ['data-rl-translated', 'data-rl-original', 'data-rl-pending']
   });
   
   console.log('[RussianLocalizer] DOM observer started');
@@ -626,8 +796,9 @@ function observeDOM() {
 function collectNewTextNodes(element, buffer) {
   // Skip excluded elements
   if (CONFIG.EXCLUDED_TAGS.has(element.tagName)) return;
-  if (element.hasAttribute('data-rl-translated') || element.hasAttribute('data-rl-original')) return;
+  if (element.hasAttribute('data-rl-translated') || element.hasAttribute('data-rl-original') || element.hasAttribute('data-rl-ignore')) return;
   if (element.isContentEditable) return;
+  if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.tagName === 'SELECT') return;
   
   const walker = document.createTreeWalker(
     element,
@@ -644,7 +815,75 @@ function collectNewTextNodes(element, buffer) {
 }
 
 /**
- * Handle SPA navigation (pushState, replaceState, hashchange)
+ * Process Shadow DOM content
+ */
+async function processShadowDOMs(root) {
+  const elementsWithShadow = root.querySelectorAll('*');
+  for (const element of elementsWithShadow) {
+    if (element.shadowRoot && !element.hasAttribute('data-rl-processed')) {
+      await processShadowDOM(element);
+      element.setAttribute('data-rl-processed', 'true');
+    }
+  }
+}
+
+async function processShadowDOM(hostElement) {
+  const shadowRoot = hostElement.shadowRoot;
+  if (!shadowRoot) return;
+  
+  // Check if it's open shadow DOM
+  if (shadowRoot.mode === 'closed') {
+    console.log('[RussianLocalizer] Closed shadow DOM, skipping');
+    return;
+  }
+  
+  console.log('[RussianLocalizer] Processing shadow DOM');
+  await startTranslation(shadowRoot);
+  
+  // Observe shadow DOM for changes
+  const shadowObserver = new MutationObserver((mutations) => {
+    if (!translationEnabled || isDomainExcluded()) return;
+    
+    let newNodesBuffer = [];
+    mutations.forEach(mutation => {
+      mutation.addedNodes.forEach(node => {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          collectNewTextNodes(node, newNodesBuffer);
+        } else if (node.nodeType === Node.TEXT_NODE && isTranslatableNode(node)) {
+          newNodesBuffer.push(node);
+        }
+      });
+    });
+    
+    if (newNodesBuffer.length > 0) {
+      setTimeout(() => processTextNodes(newNodesBuffer), CONFIG.OBSERVER_DEBOUNCE_MS);
+    }
+  });
+  
+  shadowObserver.observe(shadowRoot, {
+    childList: true,
+    subtree: true,
+    characterData: true
+  });
+}
+
+/**
+ * Revert translation for a specific node
+ */
+function revertNodeTranslation(textNode) {
+  const original = textNode.getAttribute('data-rl-original');
+  if (original) {
+    textNode.textContent = original;
+    textNode.removeAttribute('data-rl-translated');
+    textNode.removeAttribute('data-rl-original');
+    textNode.removeAttribute('data-rl-lang');
+    textNode.classList.remove('rl-translated', CONFIG.VISUAL_INDICATOR_CLASS);
+    pendingTranslations.delete(textNode);
+  }
+}
+
+/**
+ * Handle SPA navigation (pushState, replaceState, hashchange, popstate)
  */
 function setupSPAHandling() {
   // Wrap history methods
@@ -663,6 +902,15 @@ function setupSPAHandling() {
   
   window.addEventListener('popstate', handleSPANavigation);
   window.addEventListener('hashchange', handleSPANavigation);
+  
+  // Also listen for navigation via link clicks that might be intercepted
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[href]');
+    if (link && link.target !== '_blank' && !link.hasAttribute('download')) {
+      // Might be SPA navigation, check after a delay
+      setTimeout(handleSPANavigation, 100);
+    }
+  }, true);
 }
 
 function handleSPANavigation() {
@@ -670,13 +918,210 @@ function handleSPANavigation() {
   // Revert existing translations
   revertAllTranslations();
   // Re-translate after a short delay for SPA to render
-  setTimeout(() => {
-    detectPageLanguage().then(() => startTranslation());
+  setTimeout(async () => {
+    await detectPageLanguage();
+    await startTranslation();
   }, 500);
 }
 
-// Initialize SPA handling
-setupSPAHandling();
+/**
+ * Inject CSS styles for visual indicators
+ */
+function injectStyles() {
+  if (styleInjected) return;
+  
+  const style = document.createElement('style');
+  style.id = 'russianlocalizer-styles';
+  style.textContent = `
+    /* Visual indicator for translated text */
+    .rl-translated-indicator {
+      position: relative;
+      border-bottom: 1px dotted #007aff;
+      border-bottom-width: 1px;
+    }
+    
+    .rl-translated-indicator::after {
+      content: '';
+      position: absolute;
+      bottom: -2px;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, #007aff, transparent);
+      opacity: 0.5;
+      pointer-events: none;
+    }
+    
+    /* Hover tooltip showing original text */
+    .rl-translated-indicator:hover::before {
+      content: attr(data-rl-original);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.85);
+      color: white;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      white-space: nowrap;
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      z-index: 10000;
+      pointer-events: none;
+      margin-bottom: 4px;
+    }
+    
+    .rl-translated-indicator:hover::after {
+      opacity: 1;
+    }
+    
+    /* Translated wrapper styles */
+    .rl-translated {
+      display: inline;
+    }
+    
+    /* Dark mode support */
+    @media (prefers-color-scheme: dark) {
+      .rl-translated-indicator {
+        border-bottom-color: #4da6ff;
+      }
+      
+      .rl-translated-indicator::after {
+        background: linear-gradient(90deg, transparent, #4da6ff, transparent);
+      }
+      
+      .rl-translated-indicator:hover::before {
+        background: rgba(255, 255, 255, 0.95);
+        color: #1a1a1a;
+      }
+    }
+    
+    /* High contrast mode */
+    @media (prefers-contrast: high) {
+      .rl-translated-indicator {
+        border-bottom: 2px solid;
+        border-bottom-color: CanvasText;
+      }
+      
+      .rl-translated-indicator::after {
+        display: none;
+      }
+    }
+    
+    /* Reduced motion */
+    @media (prefers-reduced-motion: reduce) {
+      .rl-translated-indicator:hover::before {
+        transition: none;
+      }
+    }
+  `;
+  
+  document.head.appendChild(style);
+  styleInjected = true;
+}
+
+/**
+ * Setup context menu integration
+ */
+function setupContextMenu() {
+  if (contextMenuCreated) return;
+  
+  // Listen for context menu events
+  document.addEventListener('contextmenu', (e) => {
+    const selection = window.getSelection();
+    const selectedText = selection.toString().trim();
+    
+    if (selectedText.length > 0 && selectedText.length < 5000) {
+      // Store selected text for potential translation
+      e.target.setAttribute('data-rl-context-text', selectedText);
+    }
+  }, true);
+  
+  // Handle messages from background for context menu actions
+  browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'TRANSLATE_SELECTION') {
+      translateSelection(message.text);
+      sendResponse({ success: true });
+    }
+  });
+  
+  contextMenuCreated = true;
+}
+
+/**
+ * Translate selected text via context menu
+ */
+async function translateSelection(text) {
+  if (!text || text.length < CONFIG.MIN_TEXT_LENGTH) return;
+  
+  try {
+    const response = await sendNativeMessage({
+      type: 'TRANSLATE_BATCH',
+      texts: [text],
+      sourceLanguage: pageLanguage !== 'ru' && pageLanguage !== 'unknown' ? pageLanguage : null,
+      targetLanguage: CONFIG.TARGET_LANGUAGE
+    });
+    
+    if (response && response.translations && response.translations[0]) {
+      // Show translation in a tooltip or notification
+      showTranslationTooltip(text, response.translations[0]);
+    }
+  } catch (e) {
+    console.error('[RussianLocalizer] Selection translation failed:', e);
+  }
+}
+
+/**
+ * Show translation tooltip for selected text
+ */
+function showTranslationTooltip(original, translation) {
+  // Remove existing tooltip
+  const existing = document.getElementById('rl-tooltip');
+  if (existing) existing.remove();
+  
+  const tooltip = document.createElement('div');
+  tooltip.id = 'rl-tooltip';
+  tooltip.style.cssText = `
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: #1a1a1a;
+    color: white;
+    padding: 12px 16px;
+    border-radius: 8px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+    z-index: 2147483647;
+    max-width: 400px;
+    font-size: 14px;
+    line-height: 1.5;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  `;
+  tooltip.innerHTML = `
+    <div style="font-weight: 600; margin-bottom: 4px; color: #007aff;">Перевод:</div>
+    <div>${escapeHtml(translation)}</div>
+    <div style="margin-top: 8px; font-size: 11px; color: #888;">Оригинал: ${escapeHtml(original.substring(0, 100))}${original.length > 100 ? '...' : ''}</div>
+  `;
+  
+  document.body.appendChild(tooltip);
+  
+  // Auto-remove after 5 seconds
+  setTimeout(() => {
+    tooltip.style.opacity = '0';
+    tooltip.style.transition = 'opacity 0.3s';
+    setTimeout(() => tooltip.remove(), 300);
+  }, 5000);
+  
+  // Click to dismiss
+  tooltip.addEventListener('click', () => tooltip.remove());
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
 
 /**
  * Utility: sleep
@@ -703,7 +1148,7 @@ if (typeof module !== 'undefined') {
     isTranslatableNode,
     isNonTranslatableText,
     isLikelyRussian,
-    replaceTextContent,
+    replaceTextContentPreservingFormatting,
     revertAllTranslations,
     CONFIG
   };

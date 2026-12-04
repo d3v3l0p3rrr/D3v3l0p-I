@@ -1,6 +1,7 @@
 /**
- * RussianLocalizer Background Service Worker
+ * RussianLocalizer Background Service Worker - Production Version
  * Handles extension lifecycle, settings sync, native messaging coordination
+ * Message queue for offline translation, App Groups storage sync
  */
 
 // Extension state
@@ -9,12 +10,31 @@ let extensionState = {
   targetLanguage: 'ru',
   excludedDomains: new Set(),
   autoTranslate: true,
+  visualIndicator: true,
+  batchSize: 50,
+  debounceMs: 500,
   translationStats: {
     pagesTranslated: 0,
     totalCharacters: 0,
-    lastTranslation: null
+    lastTranslation: null,
+    dailyCount: 0,
+    dailyReset: Date.now()
   }
 };
+
+// Message queue for offline translation
+let messageQueue = [];
+const MAX_QUEUE_SIZE = 1000;
+let isProcessingQueue = false;
+
+// Native messaging connection
+let nativePort = null;
+let nativePortReconnectAttempts = 0;
+const MAX_NATIVE_RECONNECT = 10;
+let nativeHeartbeatInterval = null;
+
+// App Groups identifier (configured in Xcode)
+const APP_GROUP_ID = 'group.com.russianlocalizer';
 
 // Initialize on install/update
 browser.runtime.onInstalled.addListener(async (details) => {
@@ -32,16 +52,31 @@ browser.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'update') {
     await reRegisterContentScripts();
   }
+  
+  // Initialize native messaging
+  setupNativeMessaging();
 });
 
-// Load settings from storage
+// Load settings from storage (sync + local + App Groups)
 async function loadSettings() {
   try {
+    // Try App Groups first (for iOS/macOS shared container)
+    let appGroupData = null;
+    try {
+      // Note: In Safari Web Extension, App Groups access is via native messaging host
+      // This is a placeholder for when native host provides shared data
+    } catch (e) {
+      // Ignore, fall back to browser storage
+    }
+    
     const result = await browser.storage.sync.get([
       'isEnabled',
       'targetLanguage',
       'excludedDomains',
       'autoTranslate',
+      'visualIndicator',
+      'batchSize',
+      'debounceMs',
       'translationStats'
     ]);
     
@@ -49,13 +84,29 @@ async function loadSettings() {
     extensionState.targetLanguage = result.targetLanguage ?? 'ru';
     extensionState.excludedDomains = new Set(result.excludedDomains ?? []);
     extensionState.autoTranslate = result.autoTranslate ?? true;
+    extensionState.visualIndicator = result.visualIndicator ?? true;
+    extensionState.batchSize = result.batchSize ?? 50;
+    extensionState.debounceMs = result.debounceMs ?? 500;
     extensionState.translationStats = result.translationStats ?? {
       pagesTranslated: 0,
       totalCharacters: 0,
-      lastTranslation: null
+      lastTranslation: null,
+      dailyCount: 0,
+      dailyReset: Date.now()
     };
     
-    console.log('[RussianLocalizer] Settings loaded:', extensionState);
+    // Check daily reset
+    const now = Date.now();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    if (now - extensionState.translationStats.dailyReset > DAY_MS) {
+      extensionState.translationStats.dailyCount = 0;
+      extensionState.translationStats.dailyReset = now;
+    }
+    
+    console.log('[RussianLocalizer] Settings loaded:', {
+      ...extensionState,
+      excludedDomains: Array.from(extensionState.excludedDomains)
+    });
   } catch (e) {
     console.error('[RussianLocalizer] Failed to load settings:', e);
   }
@@ -68,10 +119,15 @@ async function setDefaultSettings() {
     targetLanguage: 'ru',
     excludedDomains: [],
     autoTranslate: true,
+    visualIndicator: true,
+    batchSize: 50,
+    debounceMs: 500,
     translationStats: {
       pagesTranslated: 0,
       totalCharacters: 0,
-      lastTranslation: null
+      lastTranslation: null,
+      dailyCount: 0,
+      dailyReset: Date.now()
     }
   };
   
@@ -103,6 +159,156 @@ async function reRegisterContentScripts() {
   }
 }
 
+// Setup native messaging connection with reconnection and heartbeat
+function setupNativeMessaging() {
+  try {
+    nativePort = browser.runtime.connectNative('com.russianlocalizer.nativehost');
+    
+    nativePort.onMessage.addListener(handleNativeMessage);
+    
+    nativePort.onDisconnect.addListener(() => {
+      console.log('[RussianLocalizer] Native messaging disconnected');
+      nativePort = null;
+      stopNativeHeartbeat();
+      scheduleNativeReconnect();
+    });
+    
+    // Start heartbeat
+    startNativeHeartbeat();
+    
+    console.log('[RussianLocalizer] Native messaging connected');
+    nativePortReconnectAttempts = 0;
+    
+    // Process queued messages
+    processMessageQueue();
+  } catch (e) {
+    console.error('[RussianLocalizer] Native messaging connection failed:', e);
+    scheduleNativeReconnect();
+  }
+}
+
+function scheduleNativeReconnect() {
+  if (nativePortReconnectAttempts >= MAX_NATIVE_RECONNECT) {
+    console.error('[RussianLocalizer] Max native reconnect attempts reached');
+    // Notify UI that native host is unavailable
+    broadcastToContentScripts({ type: 'NATIVE_HOST_UNAVAILABLE' });
+    return;
+  }
+  
+  const delay = Math.min(1000 * Math.pow(2, nativePortReconnectAttempts), 30000);
+  nativePortReconnectAttempts++;
+  
+  console.log(`[RussianLocalizer] Scheduling native reconnect in ${delay}ms (attempt ${nativePortReconnectAttempts})`);
+  setTimeout(() => {
+    setupNativeMessaging();
+  }, delay);
+}
+
+function startNativeHeartbeat() {
+  if (nativeHeartbeatInterval) return;
+  
+  nativeHeartbeatInterval = setInterval(async () => {
+    if (!nativePort) return;
+    
+    try {
+      const response = await sendNativeMessage({ type: 'PING' }, 5000);
+      if (!response || response.status !== 'ok') {
+        throw new Error('Heartbeat failed');
+      }
+    } catch (e) {
+      console.warn('[RussianLocalizer] Native heartbeat failed:', e);
+      nativePort = null;
+      stopNativeHeartbeat();
+      scheduleNativeReconnect();
+    }
+  }, 30000);
+}
+
+function stopNativeHeartbeat() {
+  if (nativeHeartbeatInterval) {
+    clearInterval(nativeHeartbeatInterval);
+    nativeHeartbeatInterval = null;
+  }
+}
+
+function sendNativeMessage(message, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    if (!nativePort) {
+      // Queue message for later
+      queueMessage(message);
+      reject(new Error('Native port not connected'));
+      return;
+    }
+    
+    const messageId = Date.now() + Math.random();
+    const timeout = setTimeout(() => {
+      reject(new Error('Native messaging timeout'));
+    }, timeoutMs);
+    
+    const handler = (response) => {
+      if (response.id === messageId) {
+        nativePort.onMessage.removeListener(handler);
+        clearTimeout(timeout);
+        if (response.error) {
+          reject(new Error(response.error));
+        } else {
+          resolve(response.data);
+        }
+      }
+    };
+    
+    nativePort.onMessage.addListener(handler);
+    nativePort.postMessage({ ...message, id: messageId });
+  });
+}
+
+function handleNativeMessage(response) {
+  // Handled by promise resolvers in sendNativeMessage
+  // Also handle async notifications from native host
+  if (response.method === 'translationProgress') {
+    broadcastToContentScripts({
+      type: 'TRANSLATION_PROGRESS',
+      progress: response.params
+    });
+  }
+}
+
+// Message queue for offline translation
+function queueMessage(message) {
+  if (messageQueue.length >= MAX_QUEUE_SIZE) {
+    messageQueue.shift(); // Remove oldest
+  }
+  messageQueue.push({
+    message,
+    timestamp: Date.now(),
+    retries: 0
+  });
+  console.log('[RussianLocalizer] Message queued, queue size:', messageQueue.length);
+}
+
+async function processMessageQueue() {
+  if (isProcessingQueue || !nativePort || messageQueue.length === 0) return;
+  
+  isProcessingQueue = true;
+  console.log('[RussianLocalizer] Processing message queue, size:', messageQueue.length);
+  
+  while (messageQueue.length > 0 && nativePort) {
+    const queued = messageQueue.shift();
+    try {
+      await sendNativeMessage(queued.message);
+    } catch (e) {
+      console.warn('[RussianLocalizer] Queued message failed:', e);
+      // Re-queue with retry count
+      if (queued.retries < 3) {
+        messageQueue.unshift({ ...queued, retries: queued.retries + 1 });
+      }
+      break; // Stop processing on failure
+    }
+  }
+  
+  isProcessingQueue = false;
+}
+
 // Handle messages from content scripts and popup
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
   console.log('[RussianLocalizer] Background received:', message.type);
@@ -111,7 +317,9 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'GET_STATE':
       sendResponse({
         ...extensionState,
-        excludedDomains: Array.from(extensionState.excludedDomains)
+        excludedDomains: Array.from(extensionState.excludedDomains),
+        queueSize: messageQueue.length,
+        nativeConnected: !!nativePort
       });
       break;
       
@@ -156,7 +364,9 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
       
     case 'TRANSLATION_COMPLETE':
       extensionState.translationStats.pagesTranslated++;
+      extensionState.translationStats.dailyCount++;
       extensionState.translationStats.lastTranslation = Date.now();
+      extensionState.translationStats.totalCharacters += message.characters || 0;
       saveSettings();
       updateBadge(message.count);
       sendResponse({ success: true });
@@ -182,12 +392,35 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
       browser.runtime.openOptionsPage();
       sendResponse({ success: true });
       break;
+      
+    case 'QUEUE_TRANSLATION':
+      // Queue translation request for offline processing
+      queueMessage(message.payload);
+      sendResponse({ success: true, queued: true });
+      return true;
+      
+    case 'FLUSH_QUEUE':
+      processMessageQueue();
+      sendResponse({ success: true });
+      return true;
+      
+    case 'GET_QUEUE_STATUS':
+      sendResponse({ 
+        queueSize: messageQueue.length, 
+        nativeConnected: !!nativePort 
+      });
+      break;
+      
+    case 'SYNC_APP_GROUPS':
+      // Request sync with main app via native messaging
+      syncWithAppGroups().then(result => sendResponse(result));
+      return true;
   }
   
   return true;
 });
 
-// Save settings to storage
+// Save settings to storage (sync + local)
 async function saveSettings() {
   try {
     await browser.storage.sync.set({
@@ -195,10 +428,48 @@ async function saveSettings() {
       targetLanguage: extensionState.targetLanguage,
       excludedDomains: Array.from(extensionState.excludedDomains),
       autoTranslate: extensionState.autoTranslate,
+      visualIndicator: extensionState.visualIndicator,
+      batchSize: extensionState.batchSize,
+      debounceMs: extensionState.debounceMs,
       translationStats: extensionState.translationStats
+    });
+    
+    // Also save to local storage for immediate access
+    await browser.storage.local.set({
+      lastSync: Date.now()
     });
   } catch (e) {
     console.error('[RussianLocalizer] Failed to save settings:', e);
+  }
+}
+
+// Sync with main app via App Groups (through native messaging host)
+async function syncWithAppGroups() {
+  try {
+    if (!nativePort) {
+      return { success: false, error: 'Native host not connected' };
+    }
+    
+    const response = await sendNativeMessage({
+      type: 'SYNC_APP_GROUPS',
+      data: {
+        settings: {
+          isEnabled: extensionState.isEnabled,
+          targetLanguage: extensionState.targetLanguage,
+          excludedDomains: Array.from(extensionState.excludedDomains),
+          autoTranslate: extensionState.autoTranslate,
+          visualIndicator: extensionState.visualIndicator,
+          batchSize: extensionState.batchSize,
+          debounceMs: extensionState.debounceMs
+        },
+        stats: extensionState.translationStats
+      }
+    });
+    
+    return { success: true, data: response };
+  } catch (e) {
+    console.error('[RussianLocalizer] App Groups sync failed:', e);
+    return { success: false, error: e.message };
   }
 }
 
@@ -340,5 +611,12 @@ setInterval(async () => {
     await saveSettings();
   }
 }, 24 * 60 * 60 * 1000); // Daily
+
+// Periodic queue processing
+setInterval(() => {
+  if (nativePort && messageQueue.length > 0) {
+    processMessageQueue();
+  }
+}, 10000); // Every 10 seconds
 
 console.log('[RussianLocalizer] Background service worker started');
