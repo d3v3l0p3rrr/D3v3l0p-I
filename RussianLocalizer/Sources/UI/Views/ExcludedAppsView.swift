@@ -1,4 +1,5 @@
 import SwiftUI
+import RussianLocalizerCore
 
 /// View for managing excluded applications
 public struct ExcludedAppsView: View {

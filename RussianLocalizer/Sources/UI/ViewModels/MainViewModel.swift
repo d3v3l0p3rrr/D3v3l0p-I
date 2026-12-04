@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Combine
 import Dependencies
+import RussianLocalizerCore
 
 /// Main view model for the app
 @MainActor

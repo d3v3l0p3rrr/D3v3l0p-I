@@ -295,7 +295,8 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
     // MARK: - Helpers
 
     private func makeElement(text: String, source: TextElement.Source) -> TextElement {
-        let cacheKey = "\(source.rawValue)-\(text.stableHash)"
+        let sourceKey = sourceDescription(source)
+        let cacheKey = "\(sourceKey)-\(text.stableHash)"
         if let cached = elementCache[cacheKey] {
             return cached
         }
@@ -313,6 +314,16 @@ public final class AccessibilityTextExtractor: TextExtractor, @unchecked Sendabl
         }
         elementCache[cacheKey] = element
         return element
+    }
+
+    private func sourceDescription(_ source: TextElement.Source) -> String {
+        switch source {
+        case .accessibility: return "accessibility"
+        case .vision: return "vision"
+        case .clipboard: return "clipboard"
+        case .keyboardExtension: return "keyboardExtension"
+        case .manual: return "manual"
+        }
     }
 
     private func deduplicate(_ elements: [TextElement]) -> [TextElement] {

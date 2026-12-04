@@ -1,6 +1,7 @@
 import SwiftUI
 import Dependencies
 import SwiftData
+import RussianLocalizerCore
 
 /// Main app entry point
 @main

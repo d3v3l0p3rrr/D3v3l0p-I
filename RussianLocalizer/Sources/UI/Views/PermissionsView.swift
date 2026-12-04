@@ -1,4 +1,5 @@
 import SwiftUI
+import RussianLocalizerCore
 
 /// Guided permission granting flow
 public struct PermissionsView: View {

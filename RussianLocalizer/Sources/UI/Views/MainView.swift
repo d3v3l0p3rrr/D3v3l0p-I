@@ -1,5 +1,6 @@
 import SwiftUI
 import Dependencies
+import RussianLocalizerCore
 
 /// Main app entry view
 public struct MainView: View {

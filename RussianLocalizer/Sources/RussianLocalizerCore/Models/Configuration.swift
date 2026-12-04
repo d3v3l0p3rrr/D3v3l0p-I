@@ -191,6 +191,18 @@ public enum PermissionStatus: String, Codable, Sendable, Equatable {
     case restricted = "restricted"
 }
 
+/// Localizer runtime state
+public struct LocalizerState: Sendable, Equatable {
+    public var isScanning: Bool = false
+    public var currentSnapshot: ScreenTextSnapshot?
+    public var currentApp: String?
+    public var translatedCount: Int = 0
+    public var lastError: LocalizerError?
+    public var configuration: LocalizerConfiguration?
+
+    public init() {}
+}
+
 /// Errors that can occur in the localizer
 public enum LocalizerError: LocalizedError, Sendable, Equatable {
     case accessibilityPermissionDenied

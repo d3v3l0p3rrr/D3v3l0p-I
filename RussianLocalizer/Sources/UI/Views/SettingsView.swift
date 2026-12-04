@@ -1,5 +1,6 @@
 import SwiftUI
 import Dependencies
+import RussianLocalizerCore
 
 /// Minimal, ergonomic settings view
 public struct SettingsView: View {

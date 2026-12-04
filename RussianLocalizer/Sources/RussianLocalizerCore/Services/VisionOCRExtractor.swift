@@ -386,26 +386,3 @@ private struct MetricsSnapshot: Sendable {
     let totalElements: Int
     let avgFPS: Double
 }
-
-// VNRecognizedTextObservationWrapper for Sendable conformance
-public struct VNRecognizedTextObservationWrapper: Sendable, Hashable {
-    public let boundingBox: CGRect
-    public let confidence: Float
-
-    public init(boundingBox: CGRect, confidence: Float) {
-        self.boundingBox = boundingBox
-        self.confidence = confidence
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(boundingBox.origin.x)
-        hasher.combine(boundingBox.origin.y)
-        hasher.combine(boundingBox.width)
-        hasher.combine(boundingBox.height)
-        hasher.combine(confidence)
-    }
-
-    public static func == (lhs: VNRecognizedTextObservationWrapper, rhs: VNRecognizedTextObservationWrapper) -> Bool {
-        lhs.boundingBox == rhs.boundingBox && lhs.confidence == rhs.confidence
-    }
-}
