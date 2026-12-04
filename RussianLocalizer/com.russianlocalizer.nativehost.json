@@ -1,0 +1,20 @@
+{
+  "name": "com.russianlocalizer.nativehost",
+  "description": "RussianLocalizer Native Messaging Host for Safari Web Extension",
+  "path": "/Applications/RussianLocalizer.app/Contents/Helpers/RussianLocalizerNativeHost",
+  "type": "stdio",
+  "allowed_origins": [
+    "safari-web-extension://com.russianlocalizer.SafariExtension",
+    "chrome-extension://com.russianlocalizer.chromeextension",
+    "moz-extension://com.russianlocalizer.firefoxextension"
+  ],
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "version": "1.0.0",
+  "author": "RussianLocalizer Team",
+  "homepage": "https://github.com/russianlocalizer/russianlocalizer",
+  "minimum_chrome_version": "88",
+  "minimum_safari_version": "15",
+  "minimum_firefox_version": "78"
+}
